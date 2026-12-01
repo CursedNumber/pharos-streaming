@@ -3172,6 +3172,7 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
     }
     let mut last_apps_check = std::time::Instant::now();
     let mut last_probe_gen: u64 = 0;
+    let mut last_window_slugs: Vec<String> = Vec::new();
     let mut last_mirroring = false;
     let mut focus_surface: Option<
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -3919,13 +3920,20 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                         // would freeze the stream (lesson-render-loop-no-block). Drop
                         // the surface association now; the ~1 Hz running re-poll
                         // re-pushes the corrected catalog once the tree actually dies.
+                        // The window's owner pid is the fallback for an app whose
+                        // launched process was a stub that exited (it has a window
+                        // but no tracked pid); asking the window to close first lets
+                        // it shut down cleanly.
+                        let window_pid = data.state.close_app_window(&id);
                         data.state.app_surfaces.remove(&id);
                         let slug = id.clone();
                         let _ = std::thread::Builder::new()
                             .name("pharos-end-app".into())
-                            .spawn(move || match crate::control::end_app(&slug) {
-                                Ok(()) => info!("ended app '{slug}'"),
-                                Err(e) => tracing::warn!("end app '{slug}' failed: {e}"),
+                            .spawn(move || {
+                                match crate::control::end_app_with_window(&slug, window_pid) {
+                                    Ok(()) => info!("ended app '{slug}'"),
+                                    Err(e) => tracing::warn!("end app '{slug}' failed: {e}"),
+                                }
                             });
                     }
                     core_proto::AppMsg::Catalog { .. } | core_proto::AppMsg::Notice { .. } => {} // host→client only
@@ -4068,9 +4076,14 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
             // Mirroring the real desktop counts as the mirror-target apps
             // (the Desktop tile) "running", so the client offers End on them.
             let mirroring = primary_is_mirroring(&pipelines);
+            // Apps that own a live window count as running even when the process
+            // we launched is long gone (stub/wrapper/single-instance handoff), so
+            // a window appearing or closing re-pushes the catalog too.
+            let window_slugs = data.state.window_app_slugs();
+            let windows_changed = window_slugs != last_window_slugs;
             let snapshot = match snapshot {
                 Some(r) => Some(r),
-                None if mirroring != last_mirroring => Some(
+                None if mirroring != last_mirroring || windows_changed => Some(
                     running_probe
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -4080,7 +4093,9 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                 None => None,
             };
             last_mirroring = mirroring;
+            last_window_slugs = window_slugs;
             if let Some(mut running) = snapshot {
+                running.extend(last_window_slugs.iter().cloned());
                 if mirroring {
                     running.extend(mirror_target_slugs());
                 }

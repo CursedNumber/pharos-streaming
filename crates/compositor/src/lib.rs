@@ -273,6 +273,40 @@ impl State {
         }
     }
 
+    /// Slugs that currently own a live window in the compositor, sorted. This is
+    /// the running-state truth for apps whose launched process is NOT the one
+    /// that stays up: a launcher stub, a `setsid -f`/double-fork wrapper, or a
+    /// single-instance app that hands off over IPC and exits. The pid registry
+    /// loses those the moment the stub exits, but their window still maps here
+    /// (claimed by launch order), so the window itself proves "running".
+    /// Cheap: `app_surfaces` holds a handful of entries.
+    pub fn window_app_slugs(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.app_surfaces.keys().cloned().collect();
+        v.sort();
+        v
+    }
+
+    /// The pid of the Wayland client that owns `slug`'s window, plus a graceful
+    /// close request to that window. This is End-process's fallback handle for an
+    /// app the pid registry and the Steam appid scan both missed (see
+    /// [`Self::window_app_slugs`]). The close lets a well-behaved app exit (and
+    /// save) on its own; the caller kills the pid's tree off-thread only if it is
+    /// still alive after a grace period.
+    pub fn close_app_window(&mut self, slug: &str) -> Option<u32> {
+        let surface = self.app_surfaces.get(slug)?.clone();
+        let win = self
+            .space
+            .elements()
+            .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &surface))
+            .cloned()?;
+        if let Some(t) = win.toplevel() {
+            t.send_close();
+        }
+        let client = surface.client()?;
+        let creds = client.get_credentials(&self.display_handle).ok()?;
+        u32::try_from(creds.pid).ok().filter(|&p| p > 1)
+    }
+
     /// Drop `app_surfaces` entries whose toplevel is no longer mapped, so a later
     /// Switch-To can't resolve to a dead surface and a winewayland throwaway window
     /// (mapped then torn down) doesn't linger as a bogus association. Called once

@@ -1076,13 +1076,19 @@ pub fn running_app_slugs() -> std::collections::HashSet<String> {
 
 /// End (kill the whole process tree of) the app with this slug.
 pub fn end_app(slug: &str) -> Result<(), String> {
+    end_app_with_window(slug, None)
+}
+
+/// [`end_app`] with the pid of the Wayland client that owns the app's window, the
+/// fallback for apps whose launched process handed off and exited.
+pub fn end_app_with_window(slug: &str, window_pid: Option<u32>) -> Result<(), String> {
     let catalog = app_launcher::config::load_with_builtins();
     let entry = catalog
         .apps
         .iter()
         .find(|a| a.slug == slug)
         .ok_or_else(|| format!("no such app `{slug}`"))?;
-    app_launcher::launch::end_app(entry).map_err(|e| e.to_string())
+    app_launcher::launch::end_app_with_window(entry, window_pid).map_err(|e| e.to_string())
 }
 
 /// The mtime of `apps.toml`, if present. The render loops poll this (~1 Hz) so a

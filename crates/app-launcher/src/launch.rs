@@ -1683,6 +1683,17 @@ pub fn running_slugs(entries: &[AppEntry]) -> std::collections::HashSet<String> 
 /// registered pid's tree. SIGTERM, brief grace, then SIGKILL survivors. No-op
 /// (Ok) if nothing matching is running.
 pub fn end_app(entry: &AppEntry) -> anyhow::Result<()> {
+    end_app_with_window(entry, None)
+}
+
+/// [`end_app`] with a fallback handle: `window_pid` is the pid of the Wayland
+/// client that owns the app's window in the compositor. It is used ONLY when
+/// neither the Steam appid scan nor the pid registry finds anything, i.e. the
+/// launched process was a stub/wrapper that handed off and exited (the app
+/// "doesn't register as running"). The compositor has already sent the window a
+/// close request, so we give it [`WINDOW_CLOSE_GRACE`] to exit on its own before
+/// tree-killing it. Never kills ourselves, pid 1, or the Steam client.
+pub fn end_app_with_window(entry: &AppEntry, window_pid: Option<u32>) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
         let mut roots: Vec<u32> = if let Some(appid) = entry_steam_appid(entry) {
@@ -1699,6 +1710,25 @@ pub fn end_app(entry: &AppEntry) -> anyhow::Result<()> {
         // reaps them on its own once the last X client is gone; this covers a
         // wedged client and the pre-first-client window.
         roots.extend(take_live_companions(&entry.slug));
+        if roots.is_empty() {
+            if let Some(pid) = window_pid.filter(|&p| window_pid_killable(p)) {
+                // Graceful first: the compositor already asked the window to close.
+                let start = proc_starttime(pid);
+                let deadline = std::time::Instant::now() + WINDOW_CLOSE_GRACE;
+                while std::time::Instant::now() < deadline && pid_alive(pid) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if pid_alive(pid) && proc_starttime(pid) == start {
+                    tracing::info!(
+                        "end_app `{}`: no tracked process; killing window owner pid {pid}",
+                        entry.slug
+                    );
+                    roots.push(pid);
+                } else {
+                    tracing::info!("end_app `{}`: window closed on request", entry.slug);
+                }
+            }
+        }
         if roots.is_empty() {
             tracing::info!("end_app `{}`: nothing running", entry.slug);
             return Ok(());
@@ -1742,9 +1772,26 @@ pub fn end_app(entry: &AppEntry) -> anyhow::Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = entry;
+        let _ = (entry, window_pid);
         anyhow::bail!("end_app is only implemented on Linux");
     }
+}
+
+/// How long a window-only app (see [`end_app_with_window`]) gets to honour the
+/// compositor's close request before its process tree is killed.
+#[cfg(target_os = "linux")]
+const WINDOW_CLOSE_GRACE: Duration = Duration::from_millis(1500);
+
+/// Is the window-owner pid safe to tree-kill? Refuses ourselves (an in-process
+/// client), init, and the Steam client: a Steam window claimed by a launch must
+/// end the game, never take the whole Steam client (and every other game) down.
+#[cfg(target_os = "linux")]
+fn window_pid_killable(pid: u32) -> bool {
+    if pid <= 1 || pid == std::process::id() {
+        return false;
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    !matches!(comm.trim(), "steam" | "steamwebhelper")
 }
 
 /// All pids whose cmdline references this Steam appid — the tree roots to kill.
@@ -1914,6 +1961,14 @@ pub fn tokenize(line: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn window_pid_fallback_never_kills_self_or_init() {
+        assert!(!window_pid_killable(0));
+        assert!(!window_pid_killable(1));
+        assert!(!window_pid_killable(std::process::id()));
+    }
     use super::*;
     use crate::config::{AppKind, LaunchKind, LaunchTarget};
 
