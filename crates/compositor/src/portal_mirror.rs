@@ -113,7 +113,6 @@ pub struct MirrorStreamInfo {
 /// Keep this alive for as long as frames should flow: dropping it releases
 /// the D-Bus session object, and the portal then tears the cast down.
 pub struct MirrorSession {
-    remote: RemoteDesktop,
     session: Session<RemoteDesktop>,
     /// The granted video streams (one per selected monitor).
     pub streams: Vec<MirrorStreamInfo>,
@@ -225,7 +224,6 @@ impl MirrorSession {
             .collect();
 
         Ok(Self {
-            remote,
             session,
             streams,
             restore_token: selected.restore_token().map(String::from),
@@ -241,8 +239,11 @@ impl MirrorSession {
     /// EIS v2 (not implemented): `RemoteDesktop::notify_pointer_motion` /
     /// `notify_keyboard_keycode`.
     pub async fn connect_input(&self) -> Result<OwnedFd> {
-        let fd = self
-            .remote
+        // A fresh proxy, not the one the session was opened with: ashpd reads the
+        // portal's version once, and one that was still starting up reads as v1.
+        let fd = RemoteDesktop::new()
+            .await
+            .context("reconnect to the RemoteDesktop portal")?
             .connect_to_eis(&self.session, ConnectToEISOptions::default())
             .await
             .context("ConnectToEIS (portal too old? needs RemoteDesktop v2)")?;

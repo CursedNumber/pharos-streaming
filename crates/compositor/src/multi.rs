@@ -345,15 +345,14 @@ impl Pipeline {
         }
     }
 
-    /// The live libei input sink, if this pipeline is currently mirroring the
-    /// real desktop AND its input bridge has come up. `None` routes input to
-    /// the ordinary smithay seat (today's behavior). Comes with the desktop and
+    /// Where client input goes while this pipeline mirrors the real desktop;
+    /// `None` routes it to the ordinary smithay seat. Comes with the desktop and
     /// stream-frame sizes, for placing absolute pointer positions.
     #[cfg(feature = "portal-mirror")]
     fn mirror_input(&self) -> Option<MirrorTarget<'_>> {
         match &self.source {
             CaptureSource::PhysicalMirror(m) => Some(MirrorTarget {
-                input: m.input.as_ref()?,
+                input: m.input.as_ref(),
                 desktop: m.latest.as_ref().map_or((0, 0), |f| f.size()),
                 frame: (self.width as i32, self.height as i32),
                 view: &m.view,
@@ -412,7 +411,8 @@ pub struct MirrorReady {
 #[cfg(feature = "portal-mirror")]
 #[derive(Clone, Copy)]
 struct MirrorTarget<'a> {
-    input: &'a crate::mirror_input::MirrorInput,
+    /// `None` while the mirror is view-only; framing still works.
+    input: Option<&'a crate::mirror_input::MirrorInput>,
     desktop: (u32, u32),
     frame: (i32, i32),
     view: &'a std::cell::Cell<crate::portal_mirror::MirrorView>,
@@ -682,7 +682,14 @@ fn poll_mirror_pending(pipeline: &mut Pipeline) {
 /// `HostInput::dispatch_input_event` consumes those before calling it.
 #[cfg(feature = "portal-mirror")]
 fn route_to_mirror_input(target: MirrorTarget<'_>, ev: core_proto::InputEvent) {
-    let mi = target.input;
+    if let core_proto::InputEvent::DesktopView { fill, dx, dy } = ev {
+        let view = target.view.get();
+        target
+            .view
+            .set(view.drag(fill, (dx, dy), target.desktop, target.frame));
+        return;
+    }
+    let Some(mi) = target.input else { return };
     match ev {
         core_proto::InputEvent::Key {
             scancode, pressed, ..
@@ -695,12 +702,6 @@ fn route_to_mirror_input(target: MirrorTarget<'_>, ev: core_proto::InputEvent) {
                 target.view.get(),
             );
             mi.pointer_abs(x, y);
-        }
-        core_proto::InputEvent::DesktopView { fill, dx, dy } => {
-            let view = target.view.get();
-            target
-                .view
-                .set(view.drag(fill, (dx, dy), target.desktop, target.frame));
         }
         core_proto::InputEvent::PointerRel { dx, dy } => mi.pointer_rel(dx, dy),
         core_proto::InputEvent::PointerButton { button, pressed } => {
