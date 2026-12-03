@@ -141,6 +141,7 @@ assets = [
     ["../../packaging/systemd/pharos-tray.service", "usr/lib/systemd/user/", "644"],
     ["../../packaging/systemd/pharos-usbimport.service", "usr/lib/systemd/system/", "644"],
     ["../../packaging/desktop/pharos-panel.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/desktop/io.github.cursednumber.Pharos.desktop", "usr/share/applications/", "644"],
     ["../../packaging/udev/60-pharos.rules", "usr/lib/udev/rules.d/", "644"],
     ["../../packaging/modules-load/pharos.conf", "usr/lib/modules-load.d/", "644"],
     ["../../packaging/icons/pharos.png", "usr/share/icons/hicolor/256x256/apps/", "644"],

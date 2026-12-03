@@ -1,0 +1,10 @@
+[Desktop Entry]
+# Not a launcher. xdg-desktop-portal needs an entry named after the app id Pharos
+# registers (PORTAL_APP_ID), or KDE can't remember a remote-desktop approval.
+# Exec must exist on the system, or the entry is ignored.
+Type=Application
+Name=Pharos
+Comment=Streams this desktop to your paired devices
+Exec=pharos-panel
+Icon=pharos
+NoDisplay=true
