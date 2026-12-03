@@ -82,7 +82,9 @@ impl Injector {
             InputEvent::GamepadAxis { slot, axis, value } => self.pads.axis(slot, axis, value),
             // Gyro→mouse aim on the Windows host is a future refinement (the
             // Linux compositor's path-2); raw motion has no XUSB representation.
-            InputEvent::GamepadMotion { .. } | InputEvent::ControllerTuning { .. } => {}
+            InputEvent::GamepadMotion { .. }
+            | InputEvent::ControllerTuning { .. }
+            | InputEvent::DesktopView { .. } => {}
         }
     }
 

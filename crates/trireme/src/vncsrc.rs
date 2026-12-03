@@ -183,7 +183,8 @@ fn apply_input(
         | InputEvent::GamepadConnect { .. }
         | InputEvent::GamepadDisconnect { .. }
         | InputEvent::GamepadMotion { .. }
-        | InputEvent::ControllerTuning { .. } => {}
+        | InputEvent::ControllerTuning { .. }
+        | InputEvent::DesktopView { .. } => {}
     }
     Ok(())
 }

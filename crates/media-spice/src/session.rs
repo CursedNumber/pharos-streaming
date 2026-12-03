@@ -701,7 +701,8 @@ unsafe fn input_tick_inner(data: *mut State) -> gboolean {
             | InputEvent::GamepadConnect { .. }
             | InputEvent::GamepadDisconnect { .. }
             | InputEvent::GamepadMotion { .. }
-            | InputEvent::ControllerTuning { .. } => {}
+            | InputEvent::ControllerTuning { .. }
+            | InputEvent::DesktopView { .. } => {}
         }
     }
     st.input_rx = Some(rx);

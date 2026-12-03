@@ -27,8 +27,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -168,6 +170,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var tScrolling = false // two-finger scroll active
     private var tScrollLastY = 0f
     private var tPressed = false // a left button is held down (absolute drag)
+    // Desktop view menu: fill the screen, and whether a finger drags the picture.
+    private val viewFill = mutableStateOf(false)
+    private val viewDrag = mutableStateOf(false)
     // --- Controller-as-cursor state ---
     // Cursor mode is a persistent TOGGLE (StreamHub.cursorMode): while on, the right
     // stick drives the host cursor via a ~60Hz ticker (a held stick fires only one
@@ -766,8 +771,22 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             tPressed = false
         }
         if (!StreamHub.hasActiveSession()) return false
+        if (viewDrag.value) return handleViewDrag(event)
         return if (StreamHub.isTouchAbsolute()) handleAbsoluteTouch(event)
         else handleTrackpadTouch(event)
+    }
+
+    /** Drag the desktop picture under the finger instead of moving the cursor. */
+    private fun handleViewDrag(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE) {
+            val rect = contentRect() ?: return true
+            StreamHub.desktopView(true, (event.x - tLastX) / rect[2], (event.y - tLastY) / rect[3])
+        }
+        // A lifted finger hands index 0 to another one: skip that jump.
+        val i = if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0) 1 else 0
+        tLastX = event.getX(i)
+        tLastY = event.getY(i)
+        return true
     }
 
     /** Absolute: the finger IS the cursor. DOWN places it + presses; MOVE drags it;
@@ -1142,6 +1161,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 StreamStatusBadge()
                 // Touch-only discoverability grip on the left edge → opens the navbar (Peek).
                 EdgeOpenHandle(onOpen = { openNavbar() })
+                if (hasTouch) DesktopViewMenu(Modifier.align(Alignment.BottomEnd))
             } else {
                 // Tap the dimmed stream to the right of the navbar band to dismiss.
                 val scrimDesc = stringResource(R.string.nav_close_to_stream)
@@ -1264,6 +1284,64 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)),
             )
         }
+    }
+
+    /**
+     * Small menu over a mirrored desktop: Fill screen (crop instead of shrink) and
+     * Drag (a finger moves the picture rather than the cursor). Only shown while the
+     * host reports its Desktop app running.
+     */
+    @Composable
+    private fun DesktopViewMenu(modifier: Modifier) {
+        val apps by StreamHub.pooledApps.collectAsState()
+        val activeId by StreamHub.activeHostId.collectAsState()
+        val status by StreamHub.activeStatus.collectAsState()
+        val shown = status == ConnStatus.Live &&
+            apps.any { h -> h.hostId == activeId && h.apps.any { it.kind.toInt() == 2 && it.running } }
+        // The host goes back to fitting everything when the mirror or client restarts.
+        LaunchedEffect(shown) {
+            if (!shown) {
+                viewFill.value = false
+                viewDrag.value = false
+            }
+        }
+        if (!shown) return
+        var open by remember { mutableStateOf(false) }
+        Row(
+            modifier.padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (open) {
+                if (viewFill.value) {
+                    ViewChip(stringResource(R.string.view_drag), viewDrag.value) {
+                        viewDrag.value = !viewDrag.value
+                    }
+                }
+                ViewChip(stringResource(R.string.view_fill), viewFill.value) {
+                    val on = !viewFill.value
+                    viewFill.value = on
+                    viewDrag.value = on // dragging is why you'd fill; Drag turns it off
+                    StreamHub.desktopView(on)
+                }
+            }
+            ViewChip(stringResource(R.string.view_menu), open) { open = !open }
+        }
+    }
+
+    @Composable
+    private fun ViewChip(label: String, on: Boolean, onClick: () -> Unit) {
+        val colors = MaterialTheme.colorScheme
+        Text(
+            label,
+            color = if (on) colors.onPrimary else colors.onSurface,
+            modifier = Modifier
+                .alpha(if (on) 0.95f else 0.7f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (on) colors.primary else colors.surface)
+                .focusProperties { canFocus = false }
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        )
     }
 
     /**

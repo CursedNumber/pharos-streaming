@@ -297,6 +297,14 @@ impl GamepadInput {
         let _ = self.tx.send(core_proto::InputEvent::Scroll { dx, dy });
     }
 
+    /// Frame a mirrored desktop: `fill` crops it to cover the screen instead of
+    /// fitting it all in; `dx`/`dy` drag the picture (fraction of the frame).
+    pub fn desktop_view(&self, fill: bool, dx: f32, dy: f32) {
+        let _ = self
+            .tx
+            .send(core_proto::InputEvent::DesktopView { fill, dx, dy });
+    }
+
     /// Motion-sensor sample: gyroscope (rad/s) + accelerometer (m/s²). The host
     /// turns it into mouse aim or relays it to emulators over DSU.
     #[allow(clippy::too_many_arguments)]

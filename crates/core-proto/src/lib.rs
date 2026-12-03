@@ -217,6 +217,11 @@ pub enum InputEvent {
         product: u16,
         profile: ControllerProfile,
     },
+    /// How a mirrored desktop is framed. `fill` covers the stream frame (cropping
+    /// what overflows) instead of fitting the whole desktop in. `dx`/`dy` drag the
+    /// picture, as a fraction of the frame; the host clamps at the desktop's edges.
+    /// Appended last: hosts that predate it log and skip it.
+    DesktopView { fill: bool, dx: f32, dy: f32 },
 }
 
 /// Canonical gamepad index space, shared by every Trireme client and the host's

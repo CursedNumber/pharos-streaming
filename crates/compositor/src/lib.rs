@@ -1474,7 +1474,8 @@ fn dispatch_input(
         | core_proto::InputEvent::GamepadConnect { .. }
         | core_proto::InputEvent::GamepadDisconnect { .. }
         | core_proto::InputEvent::GamepadMotion { .. }
-        | core_proto::InputEvent::ControllerTuning { .. } => {}
+        | core_proto::InputEvent::ControllerTuning { .. }
+        | core_proto::InputEvent::DesktopView { .. } => {}
     }
 }
 

@@ -356,6 +356,7 @@ impl Pipeline {
                 input: m.input.as_ref()?,
                 desktop: m.latest.as_ref().map_or((0, 0), |f| f.size()),
                 frame: (self.width as i32, self.height as i32),
+                view: &m.view,
             }),
             CaptureSource::Virtual | CaptureSource::MirrorPending(_) => None,
         }
@@ -414,6 +415,7 @@ struct MirrorTarget<'a> {
     input: &'a crate::mirror_input::MirrorInput,
     desktop: (u32, u32),
     frame: (i32, i32),
+    view: &'a std::cell::Cell<crate::portal_mirror::MirrorView>,
 }
 
 /// Live state for a pipeline currently mirroring the real desktop.
@@ -435,6 +437,8 @@ struct MirrorState {
     /// where PipeWire hasn't delivered a fresh one yet (matches the video
     /// pacer, not PipeWire's own rate).
     latest: Option<crate::portal_mirror::MirrorFrame>,
+    /// Framing the client picked (fit, or fill + drag). Back to fit on a new client.
+    view: std::cell::Cell<crate::portal_mirror::MirrorView>,
 }
 
 /// Where the portal's restore token is persisted (next to `multi.toml`'s
@@ -652,6 +656,7 @@ fn poll_mirror_pending(pipeline: &mut Pipeline) {
                     importer: crate::portal_mirror::MirrorImporter::default(),
                     input,
                     latest: None,
+                    view: Default::default(),
                 }))
             }
             Ok(Err(e)) => {
@@ -683,9 +688,19 @@ fn route_to_mirror_input(target: MirrorTarget<'_>, ev: core_proto::InputEvent) {
             scancode, pressed, ..
         } => mi.key(scancode, pressed),
         core_proto::InputEvent::PointerAbs { x, y } => {
-            let (x, y) =
-                crate::portal_mirror::stream_to_desktop((x, y), target.desktop, target.frame);
+            let (x, y) = crate::portal_mirror::stream_to_desktop(
+                (x, y),
+                target.desktop,
+                target.frame,
+                target.view.get(),
+            );
             mi.pointer_abs(x, y);
+        }
+        core_proto::InputEvent::DesktopView { fill, dx, dy } => {
+            let view = target.view.get();
+            target
+                .view
+                .set(view.drag(fill, (dx, dy), target.desktop, target.frame));
         }
         core_proto::InputEvent::PointerRel { dx, dy } => mi.pointer_rel(dx, dy),
         core_proto::InputEvent::PointerButton { button, pressed } => {
@@ -4343,6 +4358,14 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                 .and_then(|s| s.connected_addr());
             if conn != last_input_conn {
                 last_input_conn = conn;
+                #[cfg(feature = "portal-mirror")]
+                if let Some(t) = pipelines
+                    .first()
+                    .and_then(|p| p.as_ref())
+                    .and_then(Pipeline::mirror_input)
+                {
+                    t.view.set(Default::default());
+                }
                 let mut purged = 0u64;
                 if let Some(rx) = input_rx.as_mut() {
                     while rx.try_recv().is_ok() {
@@ -4607,7 +4630,7 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                     let dst = smithay::utils::Size::from((p.width as i32, p.height as i32));
                     m.latest.as_ref().and_then(|f| {
                         m.importer
-                            .element(&mut renderer, f, dst)
+                            .element(&mut renderer, f, dst, m.view.get())
                             .map_err(|e| tracing::debug!("output[{}] mirror import: {e:#}", p.name))
                             .ok()
                     })

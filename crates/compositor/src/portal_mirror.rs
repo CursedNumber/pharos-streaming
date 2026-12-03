@@ -661,32 +661,101 @@ fn mirror_format_to_fourcc(f: MirrorPixelFormat) -> Option<Fourcc> {
     }
 }
 
-/// Where a `src`-sized desktop lands inside a `dst`-sized stream frame: scaled to
-/// fit, aspect preserved, centered. Returns `(x, y, w, h)`, or `None` if either
-/// size is degenerate.
-fn fit_rect(src: (u32, u32), dst: (i32, i32)) -> Option<(f64, f64, i32, i32)> {
-    if src.0 == 0 || src.1 == 0 || dst.0 <= 0 || dst.1 <= 0 {
-        return None;
+/// How the mirrored desktop is framed in the stream.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MirrorView {
+    /// Cover the frame, cropping the overflow, rather than fit everything in.
+    fill: bool,
+    /// Centre of the visible part, as a fraction of the desktop.
+    center: (f64, f64),
+}
+
+impl Default for MirrorView {
+    fn default() -> Self {
+        Self {
+            fill: false,
+            center: (0.5, 0.5),
+        }
     }
-    let (sw, sh) = (f64::from(src.0), f64::from(src.1));
-    let scale = (f64::from(dst.0) / sw).min(f64::from(dst.1) / sh);
-    let w = ((sw * scale).round() as i32).max(1);
-    let h = ((sh * scale).round() as i32).max(1);
-    let x = (f64::from(dst.0 - w) / 2.0).max(0.0);
-    let y = (f64::from(dst.1 - h) / 2.0).max(0.0);
-    Some((x, y, w, h))
+}
+
+impl MirrorView {
+    /// Apply a client's `DesktopView`: the picture follows the finger, so the
+    /// visible part moves the opposite way.
+    pub fn drag(self, fill: bool, d: (f32, f32), src: (u32, u32), dst: (i32, i32)) -> Self {
+        let mut next = Self { fill, ..self };
+        let Some(p) = Placement::new(src, dst, next) else {
+            return next;
+        };
+        let (sw, sh) = (f64::from(src.0), f64::from(src.1));
+        let (d0, d1) = if d.0.is_finite() && d.1.is_finite() {
+            (f64::from(d.0), f64::from(d.1))
+        } else {
+            (0.0, 0.0)
+        };
+        // From the clamped position, so a drag past the edge doesn't wind up.
+        next.center = (
+            (p.src.0 + p.src.2 / 2.0 - d0 * p.src.2) / sw,
+            (p.src.1 + p.src.3 / 2.0 - d1 * p.src.3) / sh,
+        );
+        next
+    }
+}
+
+/// Which part of the desktop is drawn (`src`), and where in the stream frame
+/// (`dst`); both `(x, y, w, h)`.
+struct Placement {
+    src: (f64, f64, f64, f64),
+    dst: (f64, f64, i32, i32),
+}
+
+impl Placement {
+    /// `None` if either size is degenerate.
+    fn new(src: (u32, u32), dst: (i32, i32), view: MirrorView) -> Option<Self> {
+        if src.0 == 0 || src.1 == 0 || dst.0 <= 0 || dst.1 <= 0 {
+            return None;
+        }
+        let (sw, sh) = (f64::from(src.0), f64::from(src.1));
+        let (dw, dh) = (f64::from(dst.0), f64::from(dst.1));
+        if view.fill {
+            let scale = (dw / sw).max(dh / sh);
+            let (w, h) = ((dw / scale).min(sw), (dh / scale).min(sh));
+            let x = (view.center.0 * sw - w / 2.0).clamp(0.0, sw - w);
+            let y = (view.center.1 * sh - h / 2.0).clamp(0.0, sh - h);
+            return Some(Self {
+                src: (x, y, w, h),
+                dst: (0.0, 0.0, dst.0, dst.1),
+            });
+        }
+        let scale = (dw / sw).min(dh / sh);
+        let w = ((sw * scale).round() as i32).max(1);
+        let h = ((sh * scale).round() as i32).max(1);
+        let x = (f64::from(dst.0 - w) / 2.0).max(0.0);
+        let y = (f64::from(dst.1 - h) / 2.0).max(0.0);
+        Some(Self {
+            src: (0.0, 0.0, sw, sh),
+            dst: (x, y, w, h),
+        })
+    }
 }
 
 /// Map a normalised position on the stream frame to one on the mirrored desktop,
-/// undoing the black bars [`fit_rect`] adds. Positions on a bar clamp to the edge.
-pub fn stream_to_desktop(pos: (f32, f32), src: (u32, u32), dst: (i32, i32)) -> (f32, f32) {
-    let Some((x, y, w, h)) = fit_rect(src, dst) else {
+/// undoing the black bars or cropping. Positions on a bar clamp to the edge.
+pub fn stream_to_desktop(
+    pos: (f32, f32),
+    src: (u32, u32),
+    dst: (i32, i32),
+    view: MirrorView,
+) -> (f32, f32) {
+    let Some(p) = Placement::new(src, dst, view) else {
         return pos;
     };
-    let map = |p: f32, full: i32, off: f64, len: i32| {
-        ((f64::from(p) * f64::from(full) - off) / f64::from(len)).clamp(0.0, 1.0) as f32
-    };
-    (map(pos.0, dst.0, x, w), map(pos.1, dst.1, y, h))
+    let fx = ((f64::from(pos.0) * f64::from(dst.0) - p.dst.0) / f64::from(p.dst.2)).clamp(0.0, 1.0);
+    let fy = ((f64::from(pos.1) * f64::from(dst.1) - p.dst.1) / f64::from(p.dst.3)).clamp(0.0, 1.0);
+    (
+        ((p.src.0 + fx * p.src.2) / f64::from(src.0)) as f32,
+        ((p.src.1 + fy * p.src.3) / f64::from(src.1)) as f32,
+    )
 }
 
 /// Feeds successive [`MirrorFrame`]s into ONE persistent
@@ -707,7 +776,8 @@ impl MirrorImporter {
     /// frame, ready to hand to `render_output` alongside (or instead of) the
     /// app-window elements.
     ///
-    /// `dst` is the target output's logical size. The element is **best-fit
+    /// `dst` is the target output's logical size. Unless `view` fills the frame,
+    /// the element is **best-fit
     /// scaled** into it, preserving aspect ratio and centered — so a wide host
     /// desktop (e.g. 5120×1440) letterboxes into a 16:9 stream instead of being
     /// cropped to its middle band. The uncovered bars are left to the caller's
@@ -723,6 +793,7 @@ impl MirrorImporter {
         renderer: &mut GlesRenderer,
         frame: &MirrorFrame,
         dst: smithay::utils::Size<i32, smithay::utils::Logical>,
+        view: MirrorView,
     ) -> Result<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let MirrorFrame::Shm {
             width,
@@ -792,22 +863,24 @@ impl MirrorImporter {
             .unwrap_or_else(|e: std::convert::Infallible| match e {});
         }
 
-        // Scale the WHOLE source into the fitted rect. `src` must be explicit:
-        // left `None`, smithay takes it from `size`, which crops the desktop to its
-        // top-left corner instead of shrinking it. Degenerate dst (0×0, before the
-        // first real output geometry) falls back to a 1:1 draw at the origin.
-        let (location, size) = match fit_rect((*width, *height), (dst.w, dst.h)) {
-            Some((x, y, w, h)) => ((x, y), Some(smithay::utils::Size::from((w, h)))),
-            None => ((0.0, 0.0), None),
+        // `src` must be explicit: left `None`, smithay takes it from `size`, which
+        // crops the desktop to its top-left corner instead of scaling it. Degenerate
+        // dst (0×0, before the first real output geometry) draws 1:1 at the origin.
+        let (location, src, size) = match Placement::new((*width, *height), (dst.w, dst.h), view) {
+            Some(Placement { src: s, dst: d }) => (
+                (d.0, d.1),
+                Some(Rectangle::new((s.0, s.1).into(), (s.2, s.3).into())),
+                Some(smithay::utils::Size::from((d.2, d.3))),
+            ),
+            None => ((0.0, 0.0), None, None),
         };
-        let src = Rectangle::from_size((f64::from(*width), f64::from(*height)).into());
 
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             location,
             buffer,
             None,
-            Some(src),
+            src,
             size,
             Kind::Unspecified,
         )
@@ -816,24 +889,45 @@ impl MirrorImporter {
 }
 
 #[cfg(test)]
-mod fit_tests {
+mod view_tests {
     use super::*;
+
+    const SRC: (u32, u32) = (5120, 1440);
+    const DST: (i32, i32) = (2712, 1220);
+
+    fn at(px: f32, py: f32, view: MirrorView) -> (f32, f32) {
+        stream_to_desktop((px / 2712.0, py / 1220.0), SRC, DST, view)
+    }
+    fn close(a: (f32, f32), b: (f32, f32)) {
+        assert!(
+            (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+            "{a:?} != {b:?}"
+        );
+    }
 
     #[test]
     fn ultrawide_desktop_fits_phone_and_touch_lines_up() {
-        let (src, dst) = ((5120, 1440), (2712, 1220));
-        let (x, y, w, h) = fit_rect(src, dst).unwrap();
-        assert_eq!((x, y, w, h), (0.0, 228.5, 2712, 763));
-        let at = |px: f32, py: f32| stream_to_desktop((px / 2712.0, py / 1220.0), src, dst);
-        let close = |a: (f32, f32), b: (f32, f32)| {
-            assert!(
-                (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
-                "{a:?} != {b:?}"
-            );
-        };
-        close(at(0.0, 228.5), (0.0, 0.0));
-        close(at(2712.0, 991.5), (1.0, 1.0));
-        close(at(1356.0, 610.0), (0.5, 0.5));
-        close(at(1356.0, 10.0), (0.5, 0.0)); // on the top bar
+        let fit = MirrorView::default();
+        let p = Placement::new(SRC, DST, fit).unwrap();
+        assert_eq!(p.src, (0.0, 0.0, 5120.0, 1440.0));
+        assert_eq!(p.dst, (0.0, 228.5, 2712, 763));
+        close(at(0.0, 228.5, fit), (0.0, 0.0));
+        close(at(2712.0, 991.5, fit), (1.0, 1.0));
+        close(at(1356.0, 10.0, fit), (0.5, 0.0)); // on the top bar
+    }
+
+    #[test]
+    fn fill_crops_and_drags_to_the_edges() {
+        let fill = MirrorView::default().drag(true, (0.0, 0.0), SRC, DST);
+        let p = Placement::new(SRC, DST, fill).unwrap();
+        assert_eq!(p.dst, (0.0, 0.0, 2712, 1220));
+        assert!((p.src.2 - 3201.0).abs() < 1.0 && p.src.3 == 1440.0);
+        close(at(1356.0, 610.0, fill), (0.5, 0.5));
+        // Drag right, far past the edge: shows the desktop's left edge...
+        let left = fill.drag(true, (5.0, 0.0), SRC, DST);
+        close(at(0.0, 0.0, left), (0.0, 0.0));
+        // ...and dragging back responds at once.
+        let back = left.drag(true, (-0.1, 0.0), SRC, DST);
+        assert!(at(0.0, 0.0, back).0 > 0.05);
     }
 }

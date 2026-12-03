@@ -5537,6 +5537,18 @@ impl Staging {
                     return;
                 }
                 (
+                    DesktopView { fill, dx, dy },
+                    DesktopView {
+                        fill: nf,
+                        dx: ndx,
+                        dy: ndy,
+                    },
+                ) if *fill == *nf => {
+                    *dx += *ndx;
+                    *dy += *ndy;
+                    return;
+                }
+                (
                     GamepadAxis {
                         slot: s,
                         axis: a,

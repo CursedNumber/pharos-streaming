@@ -729,6 +729,12 @@ object StreamHub {
         runCatching { activeGamepad()?.scroll(dx, dy) }
     }
 
+    /** Frame the mirrored desktop: fill the screen or fit it all, and drag the
+     *  picture by a fraction of the frame. */
+    fun desktopView(fill: Boolean, dx: Float = 0f, dy: Float = 0f) {
+        runCatching { activeGamepad()?.desktopView(fill, dx, dy) }
+    }
+
     /** True while a live session can receive pointer input (gates touch capture). */
     fun hasActiveSession(): Boolean = activeGamepad() != null
 
