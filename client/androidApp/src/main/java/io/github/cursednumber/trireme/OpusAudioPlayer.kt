@@ -11,6 +11,7 @@ import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -25,14 +26,13 @@ import kotlin.concurrent.thread
  * FFI `AudioSink`; we decode with `MediaCodec("audio/opus")` and render through
  * an `AudioTrack` — no libopus in the app (mirrors the video path).
  *
- * **Low-latency, device-adaptive.** The AudioTrack buffer is sized to the
- * *device's own* native fast-mixer burst (`PROPERTY_OUTPUT_FRAMES_PER_BUFFER`),
- * queried at runtime — NOT a fixed ~100 ms, which silently disqualifies the
- * "fast track" low-latency path on every device. A creation ladder tries
- * low-latency→standard and tiny→min buffer in order, each attempt wrapped so a
+ * **Low-latency, with a WiFi cushion.** The AudioTrack buffer holds [CUSHION_MS]
+ * of audio: packets carry 20 ms each, so a smaller buffer turns ordinary WiFi
+ * jitter into audible gaps. A creation ladder tries
+ * low-latency→standard and cushion→min buffer in order, each attempt wrapped so a
  * refused config can never leave us silent (the failure mode that sank the
- * earlier USAGE_GAME attempt). So a phone/box that grants the fast path gets
- * ~10–20 ms output, while a TV whose HAL denies it (e.g. the Sony X90J, where
+ * earlier USAGE_GAME attempt). So a phone/box that grants the fast path pays
+ * only the cushion, while a TV whose HAL denies it (e.g. the Sony X90J, where
  * `getMinBufferSize` is already ~100 ms and FAST is denied) lands on its own
  * known-good floor — never broken, just bounded by that device's HAL (a USB DAC
  * is the only sub-HAL escape there).
@@ -53,6 +53,7 @@ class OpusAudioPlayer(context: Context) {
     @Volatile private var running = true
     private var ptsUs = 0L
     private var played = 0L
+    private var writtenFrames = 0 // wraps like AudioTrack.playbackHeadPosition
 
     init {
         val fmt = MediaFormat.createAudioFormat("audio/opus", sampleRate, channels)
@@ -67,9 +68,7 @@ class OpusAudioPlayer(context: Context) {
         codec.configure(fmt, null, null, 0)
         codec.start()
 
-        // The device's native fast-mixer geometry. The fast/low-latency track only
-        // opens when the buffer is a small multiple of the native frames-per-burst;
-        // a ~100 ms buffer forces the slow deep-buffer mixer. We log the native rate
+        // The device's native fast-mixer geometry, for the log below. We log the native rate
         // too — it's 48 k on virtually every device (matches our stream); a mismatch
         // would force resampling onto the slow path (a client-resample TODO).
         val fpb = nativeProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER, 256)
@@ -79,13 +78,12 @@ class OpusAudioPlayer(context: Context) {
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        // Tiny = 2 frames (Moonlight's value): the framework rounds it UP to the
-        // fast-track burst on a device that grants the fast path, and the ladder
-        // falls back to the platform min buffer where it won't. Never the old 100 ms.
-        val tinyBuf = bytesPerFrame * 2
-        val largeBuf = maxOf(minBuf, tinyBuf)
+        // The framework rounds this UP where the device's own floor is higher, and the
+        // ladder falls back to the platform min buffer where it won't.
+        val cushionBuf = msToBytes(CUSHION_MS)
+        val largeBuf = maxOf(minBuf, cushionBuf)
 
-        track = buildTrackLadder(tinyBuf, largeBuf)
+        track = buildTrackLadder(cushionBuf, largeBuf)
         track.play()
 
         thread(name = "opus-decode") { loop() }
@@ -127,19 +125,19 @@ class OpusAudioPlayer(context: Context) {
 
     /**
      * Create the AudioTrack via a fallback ladder — low-latency→standard,
-     * tiny→min buffer. Each attempt is wrapped so a `build()` exception or an
+     * cushion→min buffer. Each attempt is wrapped so a `build()` exception or an
      * uninitialised track can NEVER leave us silent (the bug that sank the earlier
      * USAGE_GAME try, which was a single no-fallback call). The last rung is the
      * platform's known-good deep-buffer config.
      */
-    private fun buildTrackLadder(tinyBuf: Int, largeBuf: Int): AudioTrack {
+    private fun buildTrackLadder(cushionBuf: Int, largeBuf: Int): AudioTrack {
         data class Attempt(val lowLat: Boolean, val buf: Int, val tag: String)
         // 4 rungs (mirrors Moonlight): keep the small+standard rung — on some HALs
         // the fast track is denied but a small standard buffer still beats the min.
         val ladder = listOf(
-            Attempt(true, tinyBuf, "lowlat+tiny"),
+            Attempt(true, cushionBuf, "lowlat+cushion"),
             Attempt(true, largeBuf, "lowlat+min"),
-            Attempt(false, tinyBuf, "standard+tiny"),
+            Attempt(false, cushionBuf, "standard+cushion"),
             Attempt(false, largeBuf, "standard+min"),
         )
         for (a in ladder) {
@@ -201,7 +199,30 @@ class OpusAudioPlayer(context: Context) {
         running = false
     }
 
+    private fun msToBytes(ms: Int): Int = sampleRate * ms / 1000 * bytesPerFrame
+
+    /**
+     * Write PCM, first rebuilding the cushion with silence if the track has run dry
+     * (at start, or after a dropout). Packets already waiting in [queue] count
+     * towards the cushion, so a late burst doesn't add needless delay.
+     */
+    private fun writePcm(pcm: ByteArray) {
+        if (writtenFrames - track.playbackHeadPosition <= 0) {
+            val silence = msToBytes(CUSHION_MS - queue.size * PACKET_MS) - pcm.size
+            if (silence > 0) writeFully(ByteArray(silence))
+        }
+        writeFully(pcm)
+    }
+
+    private fun writeFully(pcm: ByteArray) {
+        val n = track.write(pcm, 0, pcm.size)
+        if (n > 0) writtenFrames += n / bytesPerFrame
+    }
+
     private fun loop() {
+        // Keep audio ahead of video decode and UI work. Refusal is harmless.
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+            .onFailure { Log.w(TAG, "audio thread priority refused", it) }
         val info = MediaCodec.BufferInfo()
         try {
             while (running) {
@@ -223,7 +244,7 @@ class OpusAudioPlayer(context: Context) {
                         val pcm = ByteArray(info.size)
                         out.position(info.offset)
                         out.get(pcm, 0, info.size)
-                        track.write(pcm, 0, pcm.size)
+                        writePcm(pcm)
                         if (played == 0L) Log.i(TAG, "first PCM out (${pcm.size} B) — audio flowing")
                         played += info.size.toLong()
                     }
@@ -263,5 +284,7 @@ class OpusAudioPlayer(context: Context) {
 
     companion object {
         private const val TAG = "TriremeAudio"
+        private const val PACKET_MS = 20
+        private const val CUSHION_MS = 60
     }
 }
