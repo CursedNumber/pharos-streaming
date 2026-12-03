@@ -347,11 +347,16 @@ impl Pipeline {
 
     /// The live libei input sink, if this pipeline is currently mirroring the
     /// real desktop AND its input bridge has come up. `None` routes input to
-    /// the ordinary smithay seat (today's behavior).
+    /// the ordinary smithay seat (today's behavior). Comes with the desktop and
+    /// stream-frame sizes, for placing absolute pointer positions.
     #[cfg(feature = "portal-mirror")]
-    fn mirror_input(&self) -> Option<&crate::mirror_input::MirrorInput> {
+    fn mirror_input(&self) -> Option<MirrorTarget<'_>> {
         match &self.source {
-            CaptureSource::PhysicalMirror(m) => m.input.as_ref(),
+            CaptureSource::PhysicalMirror(m) => Some(MirrorTarget {
+                input: m.input.as_ref()?,
+                desktop: m.latest.as_ref().map_or((0, 0), |f| f.size()),
+                frame: (self.width as i32, self.height as i32),
+            }),
             CaptureSource::Virtual | CaptureSource::MirrorPending(_) => None,
         }
     }
@@ -400,6 +405,15 @@ pub struct MirrorReady {
     /// INSIDE `block_on`, keeping the current-thread runtime driving zbus the
     /// whole time it's parked.
     shutdown_tx: tokio::sync::oneshot::Sender<()>,
+}
+
+/// Where mirror-mode input goes: see [`Pipeline::mirror_input`].
+#[cfg(feature = "portal-mirror")]
+#[derive(Clone, Copy)]
+struct MirrorTarget<'a> {
+    input: &'a crate::mirror_input::MirrorInput,
+    desktop: (u32, u32),
+    frame: (i32, i32),
 }
 
 /// Live state for a pipeline currently mirroring the real desktop.
@@ -662,12 +676,17 @@ fn poll_mirror_pending(pipeline: &mut Pipeline) {
 /// applied here). Gamepad/gyro/tuning variants never reach this closure —
 /// `HostInput::dispatch_input_event` consumes those before calling it.
 #[cfg(feature = "portal-mirror")]
-fn route_to_mirror_input(mi: &crate::mirror_input::MirrorInput, ev: core_proto::InputEvent) {
+fn route_to_mirror_input(target: MirrorTarget<'_>, ev: core_proto::InputEvent) {
+    let mi = target.input;
     match ev {
         core_proto::InputEvent::Key {
             scancode, pressed, ..
         } => mi.key(scancode, pressed),
-        core_proto::InputEvent::PointerAbs { x, y } => mi.pointer_abs(x, y),
+        core_proto::InputEvent::PointerAbs { x, y } => {
+            let (x, y) =
+                crate::portal_mirror::stream_to_desktop((x, y), target.desktop, target.frame);
+            mi.pointer_abs(x, y);
+        }
         core_proto::InputEvent::PointerRel { dx, dy } => mi.pointer_rel(dx, dy),
         core_proto::InputEvent::PointerButton { button, pressed } => {
             // evdev button codes: 0x110=BTN_LEFT .. 0x114=BTN_EXTRA (same

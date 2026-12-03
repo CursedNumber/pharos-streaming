@@ -661,6 +661,34 @@ fn mirror_format_to_fourcc(f: MirrorPixelFormat) -> Option<Fourcc> {
     }
 }
 
+/// Where a `src`-sized desktop lands inside a `dst`-sized stream frame: scaled to
+/// fit, aspect preserved, centered. Returns `(x, y, w, h)`, or `None` if either
+/// size is degenerate.
+fn fit_rect(src: (u32, u32), dst: (i32, i32)) -> Option<(f64, f64, i32, i32)> {
+    if src.0 == 0 || src.1 == 0 || dst.0 <= 0 || dst.1 <= 0 {
+        return None;
+    }
+    let (sw, sh) = (f64::from(src.0), f64::from(src.1));
+    let scale = (f64::from(dst.0) / sw).min(f64::from(dst.1) / sh);
+    let w = ((sw * scale).round() as i32).max(1);
+    let h = ((sh * scale).round() as i32).max(1);
+    let x = (f64::from(dst.0 - w) / 2.0).max(0.0);
+    let y = (f64::from(dst.1 - h) / 2.0).max(0.0);
+    Some((x, y, w, h))
+}
+
+/// Map a normalised position on the stream frame to one on the mirrored desktop,
+/// undoing the black bars [`fit_rect`] adds. Positions on a bar clamp to the edge.
+pub fn stream_to_desktop(pos: (f32, f32), src: (u32, u32), dst: (i32, i32)) -> (f32, f32) {
+    let Some((x, y, w, h)) = fit_rect(src, dst) else {
+        return pos;
+    };
+    let map = |p: f32, full: i32, off: f64, len: i32| {
+        ((f64::from(p) * f64::from(full) - off) / f64::from(len)).clamp(0.0, 1.0) as f32
+    };
+    (map(pos.0, dst.0, x, w), map(pos.1, dst.1, y, h))
+}
+
 /// Feeds successive [`MirrorFrame`]s into ONE persistent
 /// [`MemoryRenderBuffer`], reusing smithay's damage-tracked memory-import
 /// path (`element()` on the idle screen does the same, but bakes its content
@@ -764,35 +792,48 @@ impl MirrorImporter {
             .unwrap_or_else(|e: std::convert::Infallible| match e {});
         }
 
-        // Best-fit: scale the source into `dst` preserving aspect ratio, then
-        // center it (letterbox/pillarbox on the short axis). `size = Some(..)`
-        // on the element scales the full buffer to that logical size; `location`
-        // is the top-left of the fitted rect. Degenerate dst (0×0, before the
+        // Scale the WHOLE source into the fitted rect. `src` must be explicit:
+        // left `None`, smithay takes it from `size`, which crops the desktop to its
+        // top-left corner instead of shrinking it. Degenerate dst (0×0, before the
         // first real output geometry) falls back to a 1:1 draw at the origin.
-        let (location, size) = if dst.w > 0 && dst.h > 0 {
-            let scale =
-                (f64::from(dst.w) / f64::from(*width)).min(f64::from(dst.h) / f64::from(*height));
-            let fit_w = ((f64::from(*width) * scale).round() as i32).max(1);
-            let fit_h = ((f64::from(*height) * scale).round() as i32).max(1);
-            let off_x = f64::from(dst.w - fit_w) / 2.0;
-            let off_y = f64::from(dst.h - fit_h) / 2.0;
-            (
-                (off_x.max(0.0), off_y.max(0.0)),
-                Some(smithay::utils::Size::from((fit_w, fit_h))),
-            )
-        } else {
-            ((0.0, 0.0), None)
+        let (location, size) = match fit_rect((*width, *height), (dst.w, dst.h)) {
+            Some((x, y, w, h)) => ((x, y), Some(smithay::utils::Size::from((w, h)))),
+            None => ((0.0, 0.0), None),
         };
+        let src = Rectangle::from_size((f64::from(*width), f64::from(*height)).into());
 
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             location,
             buffer,
             None,
-            None,
+            Some(src),
             size,
             Kind::Unspecified,
         )
         .map_err(|e| anyhow::anyhow!("portal-mirror: import mirror frame into GL: {e:?}"))
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    #[test]
+    fn ultrawide_desktop_fits_phone_and_touch_lines_up() {
+        let (src, dst) = ((5120, 1440), (2712, 1220));
+        let (x, y, w, h) = fit_rect(src, dst).unwrap();
+        assert_eq!((x, y, w, h), (0.0, 228.5, 2712, 763));
+        let at = |px: f32, py: f32| stream_to_desktop((px / 2712.0, py / 1220.0), src, dst);
+        let close = |a: (f32, f32), b: (f32, f32)| {
+            assert!(
+                (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+                "{a:?} != {b:?}"
+            );
+        };
+        close(at(0.0, 228.5), (0.0, 0.0));
+        close(at(2712.0, 991.5), (1.0, 1.0));
+        close(at(1356.0, 610.0), (0.5, 0.5));
+        close(at(1356.0, 10.0), (0.5, 0.0)); // on the top bar
     }
 }
