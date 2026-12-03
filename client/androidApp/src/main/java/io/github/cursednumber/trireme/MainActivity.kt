@@ -27,10 +27,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,6 +38,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +62,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +79,7 @@ import io.github.cursednumber.trireme.stream.StreamHub
 import io.github.cursednumber.trireme.ui.NavDest
 import io.github.cursednumber.trireme.ui.NavMode
 import io.github.cursednumber.trireme.ui.DebugHud
+import io.github.cursednumber.trireme.ui.NavRailItem
 import io.github.cursednumber.trireme.ui.NavShell
 import io.github.cursednumber.trireme.ui.RAIL_WIDTH
 import io.github.cursednumber.trireme.ui.navBandWidth
@@ -1122,6 +1124,14 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 if (navMode.value == NavMode.Peek) closeNavbar()
             }
         }
+        val desktop = desktopLive()
+        // The host goes back to fitting everything when the mirror or client restarts.
+        LaunchedEffect(desktop) {
+            if (!desktop) {
+                viewFill.value = false
+                viewDrag.value = false
+            }
+        }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             // Navbar band width — Full uses the responsive band, Peek is just the rail;
             // shared with NavShell so the dismiss-scrim lines up with the band edge.
@@ -1160,8 +1170,12 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // media yet (cold-start Connecting, graceful Reconnecting, or idle).
                 StreamStatusBadge()
                 // Touch-only discoverability grip on the left edge → opens the navbar (Peek).
-                EdgeOpenHandle(onOpen = { openNavbar() })
-                if (hasTouch) DesktopViewMenu(Modifier.align(Alignment.BottomEnd))
+                // On a desktop only the middle 20% of the edge opens it, so the start menu
+                // and other corner controls stay reachable.
+                EdgeOpenHandle(
+                    Modifier.align(Alignment.CenterStart).fillMaxHeight(if (desktop) 0.2f else 1f),
+                    onOpen = { openNavbar() },
+                )
             } else {
                 // Tap the dimmed stream to the right of the navbar band to dismiss.
                 val scrimDesc = stringResource(R.string.nav_close_to_stream)
@@ -1194,6 +1208,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 // Exit = graceful teardown of every session + finish (the discoverable
                 // twin of the double-Back-from-stream exit).
                 onExit = { StreamHub.shutdown(); finish() },
+                streamControls = { if (desktop && hasTouch) DesktopViewToggles() },
                 content = { dest ->
                     when (dest) {
                         NavDest.Hosts -> HostsPane(store)
@@ -1242,7 +1257,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
      * This composable re-enters whenever the navbar closes, so the hint re-shows then.
      */
     @Composable
-    private fun EdgeOpenHandle(onOpen: () -> Unit) {
+    private fun EdgeOpenHandle(modifier: Modifier, onOpen: () -> Unit) {
         val context = LocalContext.current
         val hasTouch = remember {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
@@ -1260,8 +1275,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             label = "edgeHintAlpha",
         )
         Box(
-            Modifier
-                .fillMaxHeight()
+            modifier
                 .width(20.dp)
                 .focusProperties { canFocus = false }
                 .clickable(
@@ -1278,7 +1292,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Modifier
                     .padding(start = 3.dp)
                     .width(4.dp)
-                    .fillMaxHeight(0.16f)
+                    .fillMaxHeight(if (desktopLive()) 0.8f else 0.16f)
                     .alpha(hintAlpha)
                     .clip(RoundedCornerShape(2.dp))
                     .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)),
@@ -1286,62 +1300,49 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    /**
-     * Small menu over a mirrored desktop: Fill screen (crop instead of shrink) and
-     * Drag (a finger moves the picture rather than the cursor). Only shown while the
-     * host reports its Desktop app running.
-     */
+    /** True while the live stream shows the host's real desktop. */
     @Composable
-    private fun DesktopViewMenu(modifier: Modifier) {
+    private fun desktopLive(): Boolean {
         val apps by StreamHub.pooledApps.collectAsState()
         val activeId by StreamHub.activeHostId.collectAsState()
         val status by StreamHub.activeStatus.collectAsState()
-        val shown = status == ConnStatus.Live &&
+        return status == ConnStatus.Live &&
             apps.any { h -> h.hostId == activeId && h.apps.any { it.kind.toInt() == 2 && it.running } }
-        // The host goes back to fitting everything when the mirror or client restarts.
-        LaunchedEffect(shown) {
-            if (!shown) {
-                viewFill.value = false
-                viewDrag.value = false
-            }
-        }
-        if (!shown) return
-        var open by remember { mutableStateOf(false) }
-        Row(
-            modifier.padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (open) {
-                if (viewFill.value) {
-                    ViewChip(stringResource(R.string.view_drag), viewDrag.value) {
-                        viewDrag.value = !viewDrag.value
-                    }
-                }
-                ViewChip(stringResource(R.string.view_fill), viewFill.value) {
-                    val on = !viewFill.value
-                    viewFill.value = on
-                    viewDrag.value = on // dragging is why you'd fill; Drag turns it off
-                    StreamHub.desktopView(on)
-                }
-            }
-            ViewChip(stringResource(R.string.view_menu), open) { open = !open }
-        }
     }
 
+    /**
+     * Sidebar toggles for a mirrored desktop: Fill (crop instead of shrink) and Drag
+     * (a finger moves the picture rather than the cursor). Each closes the sidebar.
+     */
     @Composable
-    private fun ViewChip(label: String, on: Boolean, onClick: () -> Unit) {
-        val colors = MaterialTheme.colorScheme
-        Text(
-            label,
-            color = if (on) colors.onPrimary else colors.onSurface,
-            modifier = Modifier
-                .alpha(if (on) 0.95f else 0.7f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(if (on) colors.primary else colors.surface)
-                .focusProperties { canFocus = false }
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+    private fun DesktopViewToggles() {
+        NavRailItem(
+            icon = Icons.Filled.Fullscreen,
+            label = stringResource(R.string.view_fill),
+            desc = stringResource(R.string.view_fill_desc),
+            selected = viewFill.value,
+            role = Role.Switch,
+            onClick = {
+                val on = !viewFill.value
+                viewFill.value = on
+                viewDrag.value = on // dragging is why you'd fill; Drag turns it off
+                StreamHub.desktopView(on)
+                closeNavbar()
+            },
         )
+        if (viewFill.value) {
+            NavRailItem(
+                icon = Icons.Filled.PanTool,
+                label = stringResource(R.string.view_drag),
+                desc = stringResource(R.string.view_drag_desc),
+                selected = viewDrag.value,
+                role = Role.Switch,
+                onClick = {
+                    viewDrag.value = !viewDrag.value
+                    closeNavbar()
+                },
+            )
+        }
     }
 
     /**

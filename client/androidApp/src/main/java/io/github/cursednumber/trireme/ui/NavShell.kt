@@ -128,6 +128,7 @@ fun NavShell(
     onSelect: (NavDest) -> Unit,
     onCloseToStream: () -> Unit,
     onExit: () -> Unit,
+    streamControls: @Composable () -> Unit = {},
     content: @Composable (NavDest) -> Unit,
 ) {
     val full = mode == NavMode.Full
@@ -175,6 +176,7 @@ fun NavShell(
                             if (dest == NavDest.Stream) onCloseToStream() else onSelect(dest)
                         },
                         onExit = onExit,
+                        streamControls = streamControls,
                     )
                     // The active pane only exists in Full; it fills the remaining width, padded
                     // down past LOGO_STRIP so it never collides with the top-right brand logo.
@@ -217,6 +219,7 @@ private fun NavRail(
     focusRequester: FocusRequester,
     onSelect: (NavDest) -> Unit,
     onExit: () -> Unit,
+    streamControls: @Composable () -> Unit,
 ) {
     // The requester attaches to whichever item is currently selected — the natural landing spot.
     fun reqFor(dest: NavDest): Modifier =
@@ -234,7 +237,6 @@ private fun NavRail(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
         NavRailItem(
-            dest = NavDest.Stream,
             icon = Icons.Filled.PlayArrow,
             label = stringResource(R.string.nav_stream),
             desc = stringResource(R.string.nav_stream_desc),
@@ -242,8 +244,8 @@ private fun NavRail(
             focusModifier = reqFor(NavDest.Stream),
             onClick = { onSelect(NavDest.Stream) },
         )
+        streamControls() // controls for what's on screen now, next to Stream
         NavRailItem(
-            dest = NavDest.Hosts,
             icon = Icons.AutoMirrored.Filled.List,
             label = stringResource(R.string.nav_hosts),
             desc = stringResource(R.string.nav_hosts_desc),
@@ -252,7 +254,6 @@ private fun NavRail(
             onClick = { onSelect(NavDest.Hosts) },
         )
         NavRailItem(
-            dest = NavDest.Apps,
             icon = Icons.Filled.Apps,
             label = stringResource(R.string.nav_apps),
             desc = stringResource(R.string.nav_apps_desc),
@@ -261,7 +262,6 @@ private fun NavRail(
             onClick = { onSelect(NavDest.Apps) },
         )
         NavRailItem(
-            dest = NavDest.Controllers,
             icon = Icons.Filled.SportsEsports,
             label = stringResource(R.string.nav_controllers),
             desc = stringResource(R.string.nav_controllers_desc),
@@ -270,7 +270,6 @@ private fun NavRail(
             onClick = { onSelect(NavDest.Controllers) },
         )
         NavRailItem(
-            dest = NavDest.Settings,
             icon = Icons.Filled.Settings,
             label = stringResource(R.string.nav_settings),
             desc = stringResource(R.string.nav_settings_desc),
@@ -332,13 +331,13 @@ private fun ExitRailItem(onExit: () -> Unit) {
  * fill + primary tint so it reads at a glance from the couch.
  */
 @Composable
-private fun NavRailItem(
-    dest: NavDest,
+fun NavRailItem(
     icon: ImageVector,
     label: String,
     desc: String,
     selected: Boolean,
-    focusModifier: Modifier,
+    focusModifier: Modifier = Modifier,
+    role: Role = Role.Tab,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -360,7 +359,7 @@ private fun NavRailItem(
             .clickable(onClick = onClick)
             .triremeFocus(focused || selected)
             .semantics {
-                role = Role.Tab
+                this.role = role
                 this.selected = selected
                 contentDescription = desc
             }

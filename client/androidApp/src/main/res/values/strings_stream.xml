@@ -25,8 +25,9 @@
          degraded (dropping frames). The icon itself carries the visual cue. -->
     <string name="stream_link_degraded_desc">Connection degraded — reduced quality</string>
 
-    <!-- Desktop view menu: how a mirrored desktop is framed on a touch screen. -->
-    <string name="view_menu">View</string>
-    <string name="view_fill">Fill screen</string>
+    <!-- Sidebar toggles: how a mirrored desktop is framed on a touch screen. -->
+    <string name="view_fill">Fill</string>
+    <string name="view_fill_desc">Fill the screen with part of the desktop</string>
     <string name="view_drag">Drag</string>
+    <string name="view_drag_desc">Drag to move around the desktop</string>
 </resources>
