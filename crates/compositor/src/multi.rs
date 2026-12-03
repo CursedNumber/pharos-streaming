@@ -767,6 +767,22 @@ fn primary_is_mirroring(_pipelines: &[Option<Pipeline>]) -> bool {
     false
 }
 
+/// Whether a connected client is watching the real desktop right now. Unlike
+/// [`primary_is_mirroring`] a pending activation does NOT count: the desktop's
+/// sound must not go out before the user has approved sharing the screen.
+#[cfg(feature = "portal-mirror")]
+fn desktop_mirror_live(pipelines: &[Option<Pipeline>]) -> bool {
+    matches!(
+        pipelines.first(),
+        Some(Some(p)) if matches!(p.source, CaptureSource::PhysicalMirror(_))
+            && p.streamer.as_ref().is_some_and(|s| s.is_connected())
+    )
+}
+#[cfg(not(feature = "portal-mirror"))]
+fn desktop_mirror_live(_pipelines: &[Option<Pipeline>]) -> bool {
+    false
+}
+
 /// Slugs of apps whose launch target mirrors the real desktop
 /// (`DuplicatePhysical`, which the built-in Desktop tile defaults to).
 /// Parses apps.toml, so call it only on a state change, not per frame.
@@ -1691,6 +1707,9 @@ static STREAMING: AtomicBool = AtomicBool::new(false);
 /// lands in the mirror instead of the unwatched virtual display. See
 /// `app_launcher::redirect`.
 static REDIRECT_MARKER_ON: AtomicBool = AtomicBool::new(false);
+/// `true` while a connected client is watching the real desktop, so the audio
+/// routing thread streams the desktop's sound too. Set from the render loop.
+static STREAM_DESKTOP_AUDIO: AtomicBool = AtomicBool::new(false);
 /// Desired stream fan-out mode: `true` = mirror (one shared encode for every
 /// connected client, clamped to the weakest); `false` = single-client/pre-empt
 /// (the validated default). Set from the control thread via [`set_mirror_enabled`]
@@ -2921,9 +2940,15 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                 let socket = socket_name.to_string_lossy().into_owned();
                 std::thread::Builder::new()
                     .name("pharos-audio-route".into())
-                    .spawn(move || loop {
-                        media_audio::reconcile_virtual_display_audio(&socket, &sink_name);
-                        std::thread::sleep(Duration::from_millis(1500));
+                    .spawn(move || {
+                        let mut desktop = media_audio::DesktopAudio::default();
+                        loop {
+                            media_audio::reconcile_virtual_display_audio(&socket, &sink_name);
+                            let want =
+                                STREAM_DESKTOP_AUDIO.load(std::sync::atomic::Ordering::Relaxed);
+                            desktop.reconcile(want, &sink_name);
+                            std::thread::sleep(Duration::from_millis(1500));
+                        }
                     })?;
                 Some(sink)
             }
@@ -4064,6 +4089,10 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
         // walk + apps.toml parse happen on the probe thread.
         if last_apps_check.elapsed() >= Duration::from_secs(1) {
             last_apps_check = std::time::Instant::now();
+            STREAM_DESKTOP_AUDIO.store(
+                desktop_mirror_live(&pipelines),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let snapshot = {
                 let g = running_probe.lock().unwrap_or_else(|e| e.into_inner());
                 if g.generation != last_probe_gen {

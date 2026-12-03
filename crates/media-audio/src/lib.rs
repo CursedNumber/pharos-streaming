@@ -212,6 +212,112 @@ fn unload_existing_null_sink(name: &str) {
     }
 }
 
+/// Feeds the real desktop's sound into the stream while the client mirrors the
+/// real desktop. Links the default sink's monitor ports straight into the session
+/// sink, so the PC keeps playing as normal and there is nothing to restore after.
+/// PipeWire drops the links itself if either sink goes away.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct DesktopAudio {
+    /// The sink being streamed, and its `(output, input)` port links.
+    linked: Option<(String, Vec<(String, String)>)>,
+}
+
+#[cfg(target_os = "linux")]
+impl DesktopAudio {
+    /// One idempotent pass; the caller loops it. Follows default-sink changes and
+    /// re-links a sink that came back (e.g. Bluetooth headphones).
+    pub fn reconcile(&mut self, want: bool, stream_sink: &str) {
+        let source = if want {
+            default_monitor()
+                .ok()
+                .and_then(|m| m.strip_suffix(".monitor").map(str::to_string))
+                // Never loop the stream sink into itself.
+                .filter(|s| s != stream_sink)
+        } else {
+            None
+        };
+        self.follow(source.as_deref(), stream_sink);
+    }
+
+    fn follow(&mut self, source: Option<&str>, stream_sink: &str) {
+        let current = self.linked.as_ref().map(|(s, _)| s.as_str());
+        let changed = current != source;
+        if changed {
+            if let Some((old, links)) = self.linked.take() {
+                for (from, to) in &links {
+                    let _ = pw_link(&["-d", from, to]);
+                }
+                tracing::info!("desktop audio: stopped streaming '{old}'");
+            }
+        }
+        let Some(source) = source else { return };
+        let links = match pw_link(&["-o"]) {
+            Ok(ports) => monitor_links(&ports, source, stream_sink),
+            Err(e) => {
+                tracing::debug!("desktop audio: list ports: {e:#}");
+                return;
+            }
+        };
+        // Relinking an existing link fails with "File exists", which is fine.
+        let mut ok = !links.is_empty();
+        for (from, to) in &links {
+            if let Err(e) = pw_link(&[from, to]) {
+                if !format!("{e:#}").contains("File exists") {
+                    tracing::debug!("desktop audio: link {from} -> {to}: {e:#}");
+                    ok = false;
+                }
+            }
+        }
+        if changed && ok {
+            tracing::info!("desktop audio: streaming '{source}' while mirroring");
+        } else if changed {
+            tracing::warn!("desktop audio: couldn't link '{source}' into the stream");
+        }
+        self.linked = Some((source.to_string(), links));
+    }
+}
+
+/// Run `pw-link`, returning stdout, or its stderr as the error.
+#[cfg(target_os = "linux")]
+fn pw_link(args: &[&str]) -> anyhow::Result<String> {
+    use anyhow::Context;
+    let out = std::process::Command::new("pw-link")
+        .env("LC_ALL", "C") // callers match on the error text
+        .args(args)
+        .output()
+        .context("run `pw-link`")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Map `source`'s monitor ports onto the stereo stream sink: left-side channels to
+/// FL, right-side to FR, and centre/LFE/mono to both (so 5.1 dialogue isn't lost).
+#[cfg(target_os = "linux")]
+fn monitor_links(ports: &str, source: &str, stream_sink: &str) -> Vec<(String, String)> {
+    let prefix = format!("{source}:monitor_");
+    let mut links = Vec::new();
+    for port in ports.lines().map(str::trim) {
+        let Some(ch) = port.strip_prefix(&prefix) else {
+            continue;
+        };
+        let sides: &[&str] = match ch {
+            "FL" | "RL" | "SL" | "AUX0" => &["FL"],
+            "FR" | "RR" | "SR" | "AUX1" => &["FR"],
+            "FC" | "LFE" | "MONO" => &["FL", "FR"],
+            _ => &[],
+        };
+        for side in sides {
+            links.push((port.to_string(), format!("{stream_sink}:playback_{side}")));
+        }
+    }
+    links
+}
+
 /// Move every sink-input that belongs to an app rendering into the virtual
 /// display (`WAYLAND_DISPLAY=<socket>` in its environment) onto `sink`. This
 /// catches game audio that bypassed `PULSE_SINK` — most importantly Steam
@@ -574,6 +680,63 @@ mod tests {
     fn encode_rejects_wrong_frame_size() {
         let mut enc = OpusEncoder::new(DEFAULT_BITRATE).unwrap();
         assert!(enc.encode_frame(&[0i16; 100]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn monitor_links_downmix_to_stereo() {
+        let ports = "hw:monitor_FL\nhw:monitor_FR\nhw:monitor_FC\nhw2:monitor_FL\n";
+        let got = monitor_links(ports, "hw", "st");
+        let want = [
+            ("hw:monitor_FL", "st:playback_FL"),
+            ("hw:monitor_FR", "st:playback_FR"),
+            ("hw:monitor_FC", "st:playback_FL"),
+            ("hw:monitor_FC", "st:playback_FR"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()));
+        assert_eq!(got, want);
+    }
+
+    /// Links one silent test sink into another and checks the sound arrives, then
+    /// stops. Needs live PipeWire; plays nothing through the speakers.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn desktop_audio_reaches_stream_sink() {
+        let desk = NullSink::create("pharos_test_desk").unwrap();
+        let stream = NullSink::create("pharos_test_stream").unwrap();
+        let mut tone = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "head -c 4000000 /dev/urandom | pacat --device=pharos_test_desk",
+            ])
+            .spawn()
+            .unwrap();
+        // Loudest decoded sample over ~1 s of the stream sink.
+        let peak = || {
+            let mut dec = OpusDecoder::new().unwrap();
+            let mut peak = 0u16;
+            capture_opus(Some(&stream.monitor()), DEFAULT_BITRATE, Some(50), |pkt| {
+                let pcm = dec.decode_frame(&pkt).unwrap();
+                peak = peak.max(pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+            })
+            .unwrap();
+            peak
+        };
+        let mut audio = DesktopAudio::default();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let before = peak();
+        audio.follow(Some(desk.sink_name()), stream.sink_name());
+        audio.follow(Some(desk.sink_name()), stream.sink_name()); // idempotent
+        let during = peak();
+        audio.follow(None, stream.sink_name());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let after = peak();
+        let _ = tone.kill();
+        let _ = tone.wait();
+        assert!(before < 50, "silent before linking: {before}");
+        assert!(during > 1000, "audible while linked: {during}");
+        assert!(after < 50, "silent after unlinking: {after}");
     }
 
     /// Needs a live PipeWire/Pulse server, so it's ignored in CI. Run locally:

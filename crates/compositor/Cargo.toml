@@ -127,8 +127,8 @@ depends = "libc6 (>= 2.35), libgcc-s1, libdrm2, libegl1, libexpat1, libgbm1, lib
 # per driver series (libnvidia-encode1 on Debian, libnvidia-encode-NNN on
 # Ubuntu), so they stay undeclared. The panel presents
 # via Vulkan/Wayland. Xwayland runs X11 apps/games inside the stream; the
-# portal enables desktop-mirror mode.
-recommends = "libgles2, libvulkan1, libwayland-client0, xwayland, xdg-desktop-portal"
+# portal enables desktop-mirror mode, and pw-link (pipewire-bin) its sound.
+recommends = "libgles2, libvulkan1, libwayland-client0, xwayland, xdg-desktop-portal, pipewire-bin"
 # Per-feature extras: gamescope for the Steam Big Picture session, mpv for the
 # media-player app, ffmpeg for the software VVC encode path.
 suggests = "gamescope, mpv, ffmpeg"
