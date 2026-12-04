@@ -24,6 +24,8 @@ connect to it, and Trireme doesn't talk to Sunshine.)
 - **Built for WiFi, not just Ethernet.** Quality adapts on the fly: when the
   link gets crowded it lowers resolution before the picture falls apart, then
   climbs back up. 4K60 HDR over WiFi works on decent hardware.
+- **Switch networks mid-game.** Start on 5G, hop onto WiFi, and the stream
+  carries on without reconnecting.
 - **Pair once, then forget about it.** A short PIN the first time; after that the
   devices recognise each other. No certificate warnings, no web console.
 - **Controllers just work.** Gamepads appear on the PC as ordinary Xbox pads,
