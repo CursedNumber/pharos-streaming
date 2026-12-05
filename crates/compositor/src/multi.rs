@@ -1287,6 +1287,24 @@ void main() {
 /// Lowest the network controller will throttle the average bitrate to (kbit/s).
 const NET_FLOOR_KBPS: u32 = 2000;
 
+/// The most one network back-off step may cut the bitrate, as a fraction kept.
+/// 0.75 = at most a 25% cut per step, so a link that really is collapsing still
+/// reaches the 2 Mbps floor from 25 Mbps in about seven 1 s steps.
+const NET_MAX_STEP_KEEP: f32 = 0.75;
+
+/// One back-off step for the network bitrate controller. `estimate_kbps` is the
+/// capacity guess (what was sent last window × the fraction that arrived). That
+/// guess is only trustworthy while the encoder is filling the link: in a quiet
+/// scene or on a loading screen the encoder sends a few hundred kbps, so one
+/// lossy second used to slam the rate straight to the floor and leave the game
+/// visibly blocky for ~20 s while it climbed back. Bound the cut instead.
+fn net_step_down(current_kbps: u32, estimate_kbps: f32, floor_kbps: u32, cap_kbps: u32) -> u32 {
+    let gentlest = current_kbps as f32 * NET_MAX_STEP_KEEP;
+    (estimate_kbps.max(gentlest) as u32)
+        .min(current_kbps)
+        .clamp(floor_kbps, cap_kbps)
+}
+
 /// W3b: resolve the opt-in encoder bitrate `(avg_kbps, max_kbps)`, or `None` when
 /// nothing is configured (leaves the NVENC preset's own heuristic RC untouched, so
 /// the working 1080p path doesn't regress). Precedence: `PHAROS_BITRATE_KBPS` env
@@ -5524,8 +5542,8 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                                 (wire_bytes_in_window as f32 * 8.0 / 1000.0 / secs / n_streaming)
                                     .max(1.0);
                             let keep = (1.0 - host_loss_permille as f32 / 1000.0).clamp(0.3, 1.0);
-                            let target = (sent_kbps * keep).max(floor as f32);
-                            net_allowed_kbps = (target as u32).clamp(floor, avg_cap);
+                            net_allowed_kbps =
+                                net_step_down(net_allowed_kbps, sent_kbps * keep, floor, avg_cap);
                         }
                     } else if net_allowed_kbps < avg_cap {
                         net_low_ticks = 0;
@@ -5583,8 +5601,8 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                     let sent_kbps =
                         (wire_bytes_in_window as f32 * 8.0 / 1000.0 / secs / n_streaming).max(1.0);
                     if lossy && net_low_ticks >= 2 {
-                        let target = (sent_kbps * deficit).max(floor as f32);
-                        net_allowed_kbps = (target as u32).clamp(floor, avg_cap);
+                        net_allowed_kbps =
+                            net_step_down(net_allowed_kbps, sent_kbps * deficit, floor, avg_cap);
                     } else if !lossy && net_clear_ticks >= 3 && net_allowed_kbps < avg_cap {
                         net_allowed_kbps = ((net_allowed_kbps as f32 * 1.2) as u32).min(avg_cap);
                     }
@@ -6607,6 +6625,51 @@ mod p1_gpu_error_tests {
         assert_eq!(parse_xid("unrelated kernel message"), None);
         assert!(xid_is_fatal(79) && xid_is_fatal(62) && xid_is_fatal(48) && xid_is_fatal(43));
         assert!(!xid_is_fatal(13) && !xid_is_fatal(31) && !xid_is_fatal(1));
+    }
+}
+
+#[cfg(test)]
+mod net_step_down_tests {
+    use super::{net_step_down, NET_FLOOR_KBPS};
+
+    #[test]
+    fn quiet_scene_does_not_slam_to_floor() {
+        // 2026-12-05 cabin log: 25 Mbps, sent=1512 kbps, deficit 0.73 → was 2000.
+        assert_eq!(
+            net_step_down(25_000, 1512.0 * 0.73, NET_FLOOR_KBPS, 25_000),
+            18_750
+        );
+    }
+
+    #[test]
+    fn real_collapse_reaches_floor_in_steps() {
+        let mut kbps = 25_000;
+        let mut steps = 0;
+        while kbps > NET_FLOOR_KBPS {
+            kbps = net_step_down(kbps, 100.0, NET_FLOOR_KBPS, 25_000);
+            steps += 1;
+        }
+        assert_eq!(kbps, NET_FLOOR_KBPS);
+        assert!(steps <= 10, "took {steps} steps");
+    }
+
+    #[test]
+    fn never_raises_and_respects_bounds() {
+        // A high estimate on a lossy tick must not raise the rate.
+        assert_eq!(
+            net_step_down(10_000, 50_000.0, NET_FLOOR_KBPS, 25_000),
+            10_000
+        );
+        // A mild estimate inside the step is taken as-is.
+        assert_eq!(
+            net_step_down(10_000, 9_000.0, NET_FLOOR_KBPS, 25_000),
+            9_000
+        );
+        // Floor wins.
+        assert_eq!(
+            net_step_down(2_200, 0.0, NET_FLOOR_KBPS, 25_000),
+            NET_FLOOR_KBPS
+        );
     }
 }
 
