@@ -97,10 +97,14 @@ fun GyroCalibrationDialog(
 
     // Open a telemetry-only session to the host while the dialog is up; tear it
     // down on dismiss. The host streams the IMU back over the same path as video.
+    // While a stream is already connected, reuse it instead: the host serves one
+    // client at a time, so a second connection from this device would pre-empt
+    // the running stream. The stream's own gyro sink feeds GyroTelemetry already.
     val handle = remember { mutableStateOf<GamepadInput?>(null) }
+    val streaming = remember { StreamHub.activeGamepad() != null }
     DisposableEffect(host?.id) {
         var h: GamepadInput? = null
-        if (host != null) {
+        if (host != null && !streaming) {
             val discard = object : FrameSink {
                 override fun onFrame(data: ByteArray) {}
                 override fun onEnd(error: String?) {}
@@ -208,7 +212,13 @@ fun GyroCalibrationDialog(
                         OutlinedButton(onClick = onDismiss) { Text("Close", fontSize = 12.sp) }
                     }
                 }
-                item { GyroVisualizer(axH, axV, invX, invY, host != null) }
+                item {
+                    GyroVisualizer(
+                        axH, axV, invX, invY, host != null,
+                        // On a running stream the host relays gyro only if Settings asked for it.
+                        needsGyroSetting = streaming && !StreamHub.isGyroEnabled(),
+                    )
+                }
                 item {
                     // Flex-flow: each control is a fixed-width cell that wraps to
                     // fit the screen — one screenful in any aspect ratio.
@@ -285,7 +295,14 @@ private fun AxisRow(label: String, axis: Int, onChange: (Int) -> Unit) {
  * showing the resulting aim vector. Reads [GyroTelemetry] each frame.
  */
 @Composable
-private fun GyroVisualizer(hAxis: Int, vAxis: Int, invX: Boolean, invY: Boolean, haveHost: Boolean) {
+private fun GyroVisualizer(
+    hAxis: Int,
+    vAxis: Int,
+    invX: Boolean,
+    invY: Boolean,
+    haveHost: Boolean,
+    needsGyroSetting: Boolean = false,
+) {
     var rx by remember { mutableStateOf(0f) }
     var ry by remember { mutableStateOf(0f) }
     var rz by remember { mutableStateOf(0f) }
@@ -312,7 +329,12 @@ private fun GyroVisualizer(hAxis: Int, vAxis: Int, invX: Boolean, invY: Boolean,
             Box(Modifier.size(9.dp).clip(CircleShape).background(if (live) Color(70, 190, 90) else Color(120, 120, 120)))
             Spacer(Modifier.width(6.dp))
             Text(
-                if (live) "Live — move the controller" else if (haveHost) "Waiting for the host gyro…" else "No paired host — connect to calibrate live",
+                when {
+                    live -> "Live — move the controller"
+                    needsGyroSetting -> "Turn on gyro in Settings to see it live while streaming"
+                    haveHost -> "Waiting for the host gyro…"
+                    else -> "No paired host — connect to calibrate live"
+                },
                 fontSize = 12.sp,
                 color = if (live) Color(120, 200, 130) else Color(160, 160, 160),
             )
