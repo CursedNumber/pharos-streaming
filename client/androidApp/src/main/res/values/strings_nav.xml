@@ -19,7 +19,7 @@
     <string name="nav_stream_desc">Return to the live stream</string>
     <string name="nav_hosts_desc">Choose a host</string>
     <string name="nav_apps_desc">Launch an app</string>
-    <string name="nav_controllers_desc">Detected gamepads, gyro calibration, and per-controller tuning</string>
+    <string name="nav_controllers_desc">Detected gamepads, gyro calibration, per-controller tuning, and USB sharing</string>
     <string name="nav_settings_desc">Open settings</string>
     <string name="nav_exit_desc">Disconnect and exit Trireme</string>
 

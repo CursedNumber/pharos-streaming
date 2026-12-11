@@ -4,13 +4,8 @@
 package io.github.cursednumber.trireme.ui.panes
 
 import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-
-// Note: the legacy ControllersActivity is gone; the Controllers row now routes
-// through `onOpenControllers` to the in-shell Controllers pane (see NavShell /
-// MainActivity). The Intent import below is still needed for USB export.
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -63,9 +58,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.cursednumber.trireme.R
-import io.github.cursednumber.trireme.UsbExportActivity
-import io.github.cursednumber.trireme.UsbExportService
-import io.github.cursednumber.trireme.UsbStore
 import io.github.cursednumber.trireme.stream.PaceMode
 import io.github.cursednumber.trireme.stream.StreamHub
 import io.github.cursednumber.trireme.ui.TriremeTokens
@@ -85,9 +77,9 @@ private const val KEY_ORIENTATION = "orientation"
 
 /**
  * Settings pane — focusable ROWS (never cards; a clickable container traps the D-pad, see
- * lesson-compose-tv-focus). Rows: a pace selector (cycles a global preset on OK), Controllers
- * (routed back to the in-shell Controllers pane via [onOpenControllers]), USB export
- * (→ [UsbExportActivity]), and an about block. Each navigating row carries a trailing chevron
+ * lesson-compose-tv-focus). Rows: display and stream quality, input (gyro,
+ * touch, controller-as-cursor, mouse), Controllers & USB (routed to the in-shell pane via
+ * [onOpenControllers], where per-pad settings and USB/IP sharing live), and an about block. Each navigating row carries a trailing chevron
  * and announces "opens a separate screen"; the pace row exposes its current value via
  * `stateDescription`.
  *
@@ -122,12 +114,6 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
     // Physical-mouse sensitivity, cycled through presets (D-pad friendly).
     val mouseSens by StreamHub.mouseSensitivityFlow.collectAsState()
 
-    // Master switches (both default off). USB/IP is persisted in UsbStore; controller
-    // handling lives in StreamHub (which rebuilds the live ControllerManager on change).
-    // These mirror the switches on the USB export screen / Controllers pane — all read
-    // and write the same source of truth, so they stay consistent.
-    var usbIpOn by remember { mutableStateOf(UsbStore(context).usbIpEnabled()) }
-    var ctlHandlingOn by remember { mutableStateOf(StreamHub.isControllerHandling()) }
 
     // Scrollable: the pane outgrew the screen (3 quality sliders + toggles + nav
     // rows), so without this the lower rows (HUD toggle, USB) were unreachable.
@@ -278,39 +264,40 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
         }
 
         SectionHeader("Input")
-        // --- Gyro relay opt-in (stream-time) --------------------------------
-        // Off by default; OK toggles. Applies on next stream connect (the host
-        // reads `wants_gyro` from the auth handshake, once).
-        val gyroStateLabel = stringResource(
-            if (gyroOn) R.string.settings_gyro_state_on else R.string.settings_gyro_state_off,
-        )
+        // --- Gyro: Off / Controller / Phone (one row for the opt-in + source) ---
+        // OK cycles. The controller's own IMU only reaches the host while controller
+        // settings are applied (ControllerManager's managed gate), so picking
+        // Controller switches that on too; Phone gyro works either way.
+        val gyroLabel = when {
+            !gyroOn -> "Off"
+            phoneGyro -> "Phone"
+            else -> "Controller"
+        }
         SettingRow(
-            title = stringResource(R.string.settings_gyro),
-            summary = stringResource(R.string.settings_gyro_summary),
-            trailing = gyroStateLabel,
-            state = gyroStateLabel,
+            title = "Gyro",
+            summary = "Motion aiming. Controller = the pad's own motion sensor; Phone = this " +
+                "phone's (for a phone clipped into a controller). Takes full effect on " +
+                "the next connect.",
+            trailing = gyroLabel,
+            state = gyroLabel,
             onClick = {
-                val next = !gyroOn
-                gyroOn = next
-                StreamHub.setGyroEnabled(next)
-            },
-        )
-
-        // --- Gyro source: controller IMU or this phone's own sensors ---------
-        // Applies live. Phone = a phone in a clip-on controller, or a pad with no
-        // gyro: the phone's motion drives the game (DSU) or the cursor.
-        val gyroSourceLabel = if (phoneGyro) "Phone" else "Controller"
-        SettingRow(
-            title = "Gyro source",
-            summary = "Where gyro comes from: the controller's motion sensor, or " +
-                "this phone's own (for a phone clipped into a controller). Needs " +
-                "the gyro setting above.",
-            trailing = gyroSourceLabel,
-            state = gyroSourceLabel,
-            onClick = {
-                val next = !phoneGyro
-                phoneGyro = next
-                StreamHub.setPhoneGyro(next)
+                when (gyroLabel) {
+                    "Off" -> {
+                        phoneGyro = false
+                        StreamHub.setPhoneGyro(false)
+                        StreamHub.setControllerHandling(true)
+                        gyroOn = true
+                        StreamHub.setGyroEnabled(true)
+                    }
+                    "Controller" -> {
+                        phoneGyro = true
+                        StreamHub.setPhoneGyro(true)
+                    }
+                    else -> {
+                        gyroOn = false
+                        StreamHub.setGyroEnabled(false)
+                    }
+                }
             },
         )
 
@@ -331,28 +318,35 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
             },
         )
 
-        // --- Controller as cursor: manual on/off + the hold-Start trigger ---
-        // For mouse-driven UIs (a game launcher, a menu, the desktop) on a TV with
-        // no touchscreen. Right stick moves the host cursor, A = left / B = right
-        // click. Applies immediately.
+        // --- Controller as cursor: Off / Hold Start / On -----------------------
+        // For mouse-driven UIs (a launcher, a menu, the desktop) on a TV with no
+        // touchscreen. Right stick moves the host cursor, A = left / B = right click.
+        // Hold Start = a ~4.5 s hold of Start flips it on/off (a quick tap is still a
+        // normal Start press). Applies immediately.
+        val cursorLabel = when {
+            cursorOn -> "On"
+            holdStartCursor -> "Hold Start"
+            else -> "Off"
+        }
         SettingRow(
             title = "Controller as cursor",
             summary = "Right stick moves the host mouse; A = left click, B = right click. " +
-                "For launcher dialogs and menus on a TV with no touchscreen.",
-            trailing = if (cursorOn) "On" else "Off",
-            state = if (cursorOn) "On" else "Off",
-            onClick = { StreamHub.setCursorMode(!cursorOn) },
-        )
-        SettingRow(
-            title = "Hold Start for cursor",
-            summary = "Hold Start ~4.5s to toggle controller-as-cursor on/off (a quick " +
-                "Start tap still works as a normal pad button). Off by default.",
-            trailing = if (holdStartCursor) "On" else "Off",
-            state = if (holdStartCursor) "On" else "Off",
+                "Hold Start = hold Start ~4.5s to switch it on or off as you need it.",
+            trailing = cursorLabel,
+            state = cursorLabel,
             onClick = {
-                val next = !holdStartCursor
-                holdStartCursor = next
-                StreamHub.setHoldStartForCursor(next)
+                when (cursorLabel) {
+                    "Off" -> {
+                        holdStartCursor = true
+                        StreamHub.setHoldStartForCursor(true)
+                    }
+                    "Hold Start" -> StreamHub.setCursorMode(true)
+                    else -> {
+                        StreamHub.setCursorMode(false)
+                        holdStartCursor = false
+                        StreamHub.setHoldStartForCursor(false)
+                    }
+                }
             },
         )
         // --- Mouse sensitivity: click to cycle presets (higher = faster cursor) --
@@ -370,20 +364,13 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
             },
         )
 
-        // --- Controller handling master toggle (default off → raw forwarding) -
-        val ctlStateLabel = stringResource(
-            if (ctlHandlingOn) R.string.settings_gyro_state_on else R.string.settings_gyro_state_off,
-        )
+        // --- Controllers & USB → the in-shell pane (per-pad settings, the
+        // "use my controller settings" switch, and USB/IP sharing all live there) --
         SettingRow(
-            title = stringResource(R.string.settings_controller_handling),
-            summary = stringResource(R.string.settings_controller_handling_summary),
-            trailing = ctlStateLabel,
-            state = ctlStateLabel,
-            onClick = {
-                val next = !ctlHandlingOn
-                ctlHandlingOn = next
-                StreamHub.setControllerHandling(next)
-            },
+            title = stringResource(R.string.settings_controllers),
+            summary = stringResource(R.string.settings_controllers_summary),
+            opensScreen = true,
+            onClick = onOpenControllers,
         )
 
         SectionHeader("Overlay")
@@ -404,42 +391,7 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
             },
         )
 
-        // --- Controllers → in-shell pane via the nav action -----------------
-        SettingRow(
-            title = stringResource(R.string.settings_controllers),
-            summary = stringResource(R.string.settings_controllers_summary),
-            opensScreen = true,
-            onClick = onOpenControllers,
-        )
-
         SectionHeader("System")
-        // --- USB/IP forwarding master toggle (default off) ------------------
-        val usbStateLabel = stringResource(
-            if (usbIpOn) R.string.settings_gyro_state_on else R.string.settings_gyro_state_off,
-        )
-        SettingRow(
-            title = stringResource(R.string.settings_usbip),
-            summary = stringResource(R.string.settings_usbip_summary),
-            trailing = usbStateLabel,
-            state = usbStateLabel,
-            onClick = {
-                val next = !usbIpOn
-                usbIpOn = next
-                UsbStore(context).setUsbIpEnabled(next)
-                if (next) UsbExportService.ensureRunning(context) else UsbExportService.stop(context)
-            },
-        )
-
-        // --- USB export → UsbExportActivity ---------------------------------
-        SettingRow(
-            title = stringResource(R.string.settings_usb),
-            summary = stringResource(R.string.settings_usb_summary),
-            opensScreen = true,
-            onClick = {
-                context.startActivity(Intent(context, UsbExportActivity::class.java))
-            },
-        )
-
         // --- About (display-only row; still focusable so it's reachable) ----
         AboutRow(version = remember { versionName(context) })
     }

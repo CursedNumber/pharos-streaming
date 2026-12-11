@@ -21,26 +21,12 @@
     <string name="settings_display_range">Display: up to %1$d Hz</string>
 
     <!-- Controllers row → in-shell Controllers pane (NavDest.Controllers). -->
-    <string name="settings_controllers">Controllers</string>
-    <string name="settings_controllers_summary">Gamepad slots, button swaps, and gyro tuning.</string>
+    <string name="settings_controllers">Controllers &amp; USB</string>
+    <string name="settings_controllers_summary">Button swaps, gyro tuning, and sharing USB devices with the host.</string>
 
-    <!-- Stream-time gyro relay opt-in. Off by default; applies on next dial. -->
-    <string name="settings_gyro">Send controller gyro to host</string>
-    <string name="settings_gyro_summary">Applies on next stream connect. Slight overhead while on.</string>
+    <!-- Generic On/Off value labels (the names predate their wider use). -->
     <string name="settings_gyro_state_on">On</string>
     <string name="settings_gyro_state_off">Off</string>
-
-    <!-- USB/IP master toggle. Off by default — no forwarding, no plug-in dialogs. -->
-    <string name="settings_usbip">USB/IP forwarding</string>
-    <string name="settings_usbip_summary">Master switch for sharing attached USB devices with the host. Off = no forwarding, no plug-in prompts.</string>
-
-    <!-- Controller handling master toggle. Off forwards pads raw. -->
-    <string name="settings_controller_handling">Controller handling</string>
-    <string name="settings_controller_handling_summary">Apply Trireme profiles, button swaps and gyro. Off forwards pads raw.</string>
-
-    <!-- USB export row → UsbExportActivity. -->
-    <string name="settings_usb">USB export</string>
-    <string name="settings_usb_summary">Forward attached USB devices to the host.</string>
 
     <!-- About row. -->
     <string name="settings_about">About Trireme</string>

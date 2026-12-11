@@ -64,6 +64,7 @@ import io.github.cursednumber.trireme.ProfileRow
 import io.github.cursednumber.trireme.ServerEntry
 import io.github.cursednumber.trireme.ServerStore
 import io.github.cursednumber.trireme.TileButton
+import io.github.cursednumber.trireme.UsbShareSection
 import io.github.cursednumber.trireme.stream.StreamHub
 import org.json.JSONArray
 import uniffi.core_ffi.ControllerInfo
@@ -331,27 +332,26 @@ private fun ControllersScreen(
     ) {
         item {
             Text(
-                "Controllers",
+                "Controllers & USB",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
         }
         item {
-            ToggleRow("Controller handling", handling, bold = true) {
+            ToggleRow("Use my controller settings", handling, bold = true) {
                 handling = it
                 StreamHub.setControllerHandling(it)
             }
         }
-        if (!handling) {
-            item {
-                Text(
-                    "Controllers are forwarded raw — turn this on to apply profiles, " +
-                        "button swaps and gyro. Pads still work either way.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        item {
+            Text(
+                if (handling) "Button swaps, profiles and controller gyro below are applied."
+                else "Off: controllers go to the host exactly as they are, without the button " +
+                    "swaps, profiles or controller gyro below. Pads work either way.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         val groups = regroup.let { groupControllers(pads, prefs) }
         item {
@@ -383,6 +383,15 @@ private fun ControllersScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        item {
+            Text(
+                "USB devices",
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 12.dp),
+            )
+        }
+        item { UsbShareSection() }
     }
 }
 
