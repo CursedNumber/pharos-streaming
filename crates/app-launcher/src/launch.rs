@@ -403,6 +403,14 @@ pub fn steam_session_active() -> bool {
     }
 }
 
+/// Flag every nested gamescope gets: composite into ONE full-size buffer on its
+/// own toplevel. Since gamescope 3.17 its Wayland backend otherwise "direct
+/// scans out" client buffers as subsurfaces over a 1x1 black base surface, and
+/// pharos showed only the black base (Big Picture audible but a black stream,
+/// 2026-12-16). Forcing composition restores the single-surface shape the
+/// compositor was validated with; the extra pass is negligible.
+const GAMESCOPE_FORCE_COMPOSITION: &str = "--force-composition";
+
 /// gamescope argv for a Steam session: `-e` (Steam integration), `-f`
 /// (fullscreen), output sized to the live virtual mode, nested refresh matched
 /// to the stream pace, then any `extra` flags (`PHAROS_GAMESCOPE_ARGS`), `--`,
@@ -422,7 +430,7 @@ fn steam_session_args(
     autolaunch: Option<&str>,
     inner_env: &[(String, String)],
 ) -> Vec<String> {
-    let mut a: Vec<String> = vec!["-e".into(), "-f".into()];
+    let mut a: Vec<String> = vec!["-e".into(), "-f".into(), GAMESCOPE_FORCE_COMPOSITION.into()];
     a.push("-W".into());
     a.push(w.to_string());
     a.push("-H".into());
@@ -650,6 +658,7 @@ fn launch_in_gamescope(
             .unwrap_or_default();
         let mut args: Vec<String> = vec![
             "-f".into(),
+            GAMESCOPE_FORCE_COMPOSITION.into(),
             "-W".into(),
             w.to_string(),
             "-H".into(),
@@ -2211,6 +2220,7 @@ mod tests {
     }
 
     /// The gamescope argv is deterministic and ordered: integration+fullscreen,
+    /// forced composition (gamescope 3.17 subsurface black-screen fix),
     /// output size, refresh (only when known), user extras, then `-- <client>
     /// -gamepadui` (+ the boot-to-game URI when given). This is the whole
     /// session command — worth pinning exactly.
@@ -2229,6 +2239,7 @@ mod tests {
         let want: Vec<String> = [
             "-e",
             "-f",
+            "--force-composition",
             "-W",
             "2560",
             "-H",
