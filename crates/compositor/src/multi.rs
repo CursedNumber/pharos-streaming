@@ -2555,20 +2555,29 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
             // connect-time check already computed the exact target — grown for a
             // bigger same-orientation panel, or the client's exact dims for an
             // orientation change (landscape↔portrait), where a per-dimension max
-            // would produce a nonsensical mixed-orientation envelope. The file is
-            // only ever present between a restart-write and this consume (cleared
-            // just below once we've built), so it always holds a valid target.
+            // would produce a nonsensical mixed-orientation envelope. The record is
+            // durable, so a cold start for the usual client builds at its panel
+            // size directly (no build-at-config → connect → restart → reconnect
+            // hop every time); it only applies while the configured size is the
+            // one it grew from, so a resolution change in the panel wins.
             if i == 0 && cfg.outputs.len() == 1 {
-                if let Some((fw, fh)) = control_ipc::read_stream_res() {
-                    if fw > 0 && fh > 0 && (fw != oc.w || fh != oc.h) {
+                let rec = control_ipc::read_stream_res();
+                match control_ipc::stream_res_override(rec, (oc.w, oc.h)) {
+                    Some((fw, fh)) => {
                         info!(
                             "output[0] envelope set to {fw}x{fh} (config {}x{}) for a client's \
-                             panel res [stream-res file]",
+                             panel res [remembered stream-res]",
                             oc.w, oc.h
                         );
                         oc.w = fw;
                         oc.h = fh;
                     }
+                    // A record from another configured size (or a legacy one) is
+                    // stale: drop it so it can't resurface later.
+                    None if rec.is_some_and(|r| (r.base_w, r.base_h) != (oc.w, oc.h)) => {
+                        control_ipc::clear_stream_res();
+                    }
+                    None => {}
                 }
             }
             oc
@@ -2817,11 +2826,9 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
     }
 
     // All pipelines built (the primary at its possibly-grown size). The stream-res
-    // file has done its one job — carrying the grown size across this restart hop —
-    // so clear it. Otherwise a size grown for one client would persist the whole
-    // boot (tmpfs) and keep inflating the envelope even after the user shrinks their
-    // configured resolution. A genuinely-bigger client just re-records it on connect.
-    control_ipc::clear_stream_res();
+    // record is deliberately KEPT: it is what lets the next cold start build at the
+    // usual client's panel size. It is keyed to the configured size, so shrinking the
+    // configured resolution retires it (above) instead of inflating the envelope.
 
     // Desktop-mirror master switch (issue #6, `config.toml [compositor]
     // enable_virtual_displays`, default true — unchanged behavior). When
@@ -3329,8 +3336,14 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
     // Wire ground-truth fps counter — frames pushed to streamer.send() per
     // rolling 1s window, alongside total bytes sent. This is the metric whose
     // absence let "host encode cadence 60fps" hide a real 2.5 fps wire rate.
-    // ONE info line per second tagged `compositor::wire`.
+    // Per-second detail is `debug` (`RUST_LOG=compositor::wire=debug`); at `info`
+    // ONE summary line per minute, so the journal keeps days of history instead of
+    // hours (per-second info lines rotated a failure's logs away overnight).
     let mut wire_window_start = std::time::Instant::now();
+    let mut summary_start = std::time::Instant::now();
+    let mut summary_frames: u64 = 0;
+    let mut summary_bytes: u64 = 0;
+    let mut summary_work_ms_max: f32 = 0.0;
     let mut wire_frames_in_window: u32 = 0;
     let mut wire_bytes_in_window: u64 = 0;
     // EWMA of measured fps (alpha 0.3) used as the status `fps` field instead
@@ -4272,7 +4285,8 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                                 // (e.g. $XDG_RUNTIME_DIR unset / disk full), fall through:
                                 // the client streams at the current envelope via the
                                 // downscale ladder (degraded, not native, but live).
-                                if control_ipc::write_stream_res(tw, th) {
+                                let base = cfg.outputs.first().map_or((0, 0), |o| (o.w, o.h));
+                                if control_ipc::write_stream_res(tw, th, base) {
                                     info!(
                                         "output[0] client panel {pw}x{ph} vs envelope {ew}x{eh} \
                                          ({}); recorded {tw}x{th} + restarting to rebuild at it",
@@ -5776,7 +5790,8 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                 let sustainable = 1e6 / (work_us_ewma.max(1.0) * 1.18);
                 target_fps = sustainable.min(net_allowed_fps).clamp(fps_floor, fps_cap);
                 current_pace = Duration::from_secs_f64(1.0 / target_fps as f64);
-                tracing::info!(
+                summary_work_ms_max = summary_work_ms_max.max(work_us_ewma / 1000.0);
+                tracing::debug!(
                     target: "compositor::wire",
                     "auto-pace: work={:.1}ms sustainable={:.0} net_fps={:.0} recv={:.0} target={:.0} cap={:.0}",
                     work_us_ewma / 1000.0, sustainable, net_allowed_fps, client_recv_fps_ewma, target_fps, fps_cap,
@@ -5798,11 +5813,42 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                     );
                 }
             }
-            tracing::info!(
+            tracing::debug!(
                 target: "compositor::wire",
                 "host_send_fps measured={:.1} target={:.0} bytes_sent_1s={}",
                 measured_fps, target_fps, wire_bytes_in_window,
             );
+            summary_frames += u64::from(wire_frames_in_window);
+            summary_bytes += wire_bytes_in_window;
+            let summary_elapsed = summary_start.elapsed();
+            if summary_elapsed >= Duration::from_secs(60) {
+                let secs = summary_elapsed.as_secs_f64();
+                let link = pipelines
+                    .first()
+                    .and_then(|p| p.as_ref())
+                    .and_then(|p| p.streamer.as_ref())
+                    .map(|s| (s.rtt_us(), s.loss_permille()));
+                // Only while something was actually sent: an idle host stays quiet.
+                if summary_frames > 0 {
+                    tracing::info!(
+                        target: "compositor::wire",
+                        "stream summary ({:.0}s): sent_fps={:.1} target={:.0} cap={:.0} \
+                         mbps={:.1} peak_work={:.1}ms rtt={} loss={}",
+                        secs,
+                        summary_frames as f64 / secs,
+                        target_fps,
+                        fps_cap,
+                        summary_bytes as f64 * 8.0 / secs / 1e6,
+                        summary_work_ms_max,
+                        link.map_or("-".into(), |(r, _)| format!("{:.0}ms", r as f64 / 1000.0)),
+                        link.map_or("-".into(), |(_, l)| format!("{l}permille")),
+                    );
+                }
+                summary_start = std::time::Instant::now();
+                summary_frames = 0;
+                summary_bytes = 0;
+                summary_work_ms_max = 0.0;
+            }
             wire_window_start = std::time::Instant::now();
             wire_frames_in_window = 0;
             wire_bytes_in_window = 0;

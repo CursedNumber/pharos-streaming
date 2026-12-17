@@ -684,56 +684,85 @@ pub fn clear_gpu_fault() {
     }
 }
 
-/// The target encode-envelope resolution carried across a host restart (Phase 3c,
-/// restart-into-panel-res). When a client connects with a panel larger than the
-/// running encode envelope, the compositor records the panel size here and exits
-/// for a clean systemd restart; the fresh process reads it at startup and builds
-/// the primary output at (at least) this size — a fresh NVENC init is crash-safe
-/// where an in-process re-init SIGSEGVs the driver. Lives in `$XDG_RUNTIME_DIR`
-/// (tmpfs → cleared on reboot, so a cold boot resets to the configured size).
+/// The encode-envelope resolution a client's panel grew the primary output to
+/// (Phase 3c, restart-into-panel-res). When a client connects with a panel larger
+/// than the running envelope, the compositor records the target here and exits for
+/// a clean systemd restart; the fresh process reads it at startup and builds the
+/// primary output at that size (a fresh NVENC init is crash-safe where an
+/// in-process re-init SIGSEGVs the driver).
+///
+/// DURABLE (`~/.config/pharos/stream-res.json`) and remembered across restarts and
+/// reboots, so a cold start for the usual client builds at its panel size straight
+/// away instead of building at the configured size, getting the client, and paying
+/// a second restart + reconnect every single time. `base_w`/`base_h` hold the
+/// configured size the record grew from: when the user changes the configured
+/// resolution the record no longer applies (see [`stream_res_override`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamResRecord {
     pub w: u32,
     pub h: u32,
+    /// Configured size this record was grown from. `0×0` = a legacy record
+    /// written before this field existed: never applied, so it can't inflate an
+    /// envelope it wasn't meant for.
+    #[serde(default)]
+    pub base_w: u32,
+    #[serde(default)]
+    pub base_h: u32,
 }
 
-/// Path to the stream-res file (`$XDG_RUNTIME_DIR/pharos-stream-res.json`);
-/// `None` if `$XDG_RUNTIME_DIR` isn't set (e.g. non-Linux).
+/// Path to the stream-res file (`$XDG_CONFIG_HOME/pharos/stream-res.json`);
+/// `None` if no config dir resolves.
 pub fn stream_res_path() -> Option<std::path::PathBuf> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(std::path::PathBuf::from(dir).join("pharos-stream-res.json"))
+    Some(dirs::config_dir()?.join("pharos").join("stream-res.json"))
 }
 
-/// Persist the target encode envelope. Returns `true` only when the size was
-/// genuinely written to disk (path resolved AND the write succeeded). The caller
-/// MUST gate a restart on this: if the persist is a no-op (e.g. `$XDG_RUNTIME_DIR`
-/// unset) or fails, restarting would rebuild at the configured size and the same
-/// oversized client would re-trigger the grow forever — an infinite restart loop
+/// Persist the target encode envelope grown from configured size `base`. Returns
+/// `true` only when the size was genuinely written to disk (path resolved AND the
+/// write succeeded). The caller MUST gate a restart on this: if the persist is a
+/// no-op or fails, restarting would rebuild at the configured size and the same
+/// oversized client would re-trigger the grow forever, an infinite restart loop
 /// that trips the systemd StartLimit breaker. On `false`, don't restart; the
 /// client just rides the existing (smaller) envelope via the downscale ladder.
 #[must_use]
-pub fn write_stream_res(w: u32, h: u32) -> bool {
+pub fn write_stream_res(w: u32, h: u32, base: (u32, u32)) -> bool {
     let Some(path) = stream_res_path() else {
         return false;
     };
-    let Ok(json) = serde_json::to_vec(&StreamResRecord { w, h }) else {
+    let rec = StreamResRecord {
+        w,
+        h,
+        base_w: base.0,
+        base_h: base.1,
+    };
+    let Ok(json) = serde_json::to_vec(&rec) else {
         return false;
     };
+    if let Some(dir) = path.parent() {
+        if std::fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+    }
     std::fs::write(path, json).is_ok()
 }
 
-/// Read the target encode envelope, if one was recorded (best-effort).
-pub fn read_stream_res() -> Option<(u32, u32)> {
+/// Read the recorded encode envelope, if any (best-effort).
+pub fn read_stream_res() -> Option<StreamResRecord> {
     let bytes = std::fs::read(stream_res_path()?).ok()?;
-    let rec: StreamResRecord = serde_json::from_slice(&bytes).ok()?;
-    Some((rec.w, rec.h))
+    serde_json::from_slice(&bytes).ok()
 }
 
-/// Remove the stream-res file (best-effort) — called once the host has
-/// successfully started at the grown size, so the file's lifetime is bounded to
-/// the single restart hop it's meant for. Without this, a size grown for one
-/// client persists for the whole boot (tmpfs), inflating the envelope even after
-/// the user shrinks their configured resolution.
+/// The envelope to build the primary output at, given the record (if any) and
+/// the configured size: the recorded size only when it was grown from exactly
+/// this configured size and differs from it. A record from a different (or
+/// unknown, legacy `0×0`) base is stale: the user changed the configured
+/// resolution since, and their choice wins.
+pub fn stream_res_override(rec: Option<StreamResRecord>, cfg: (u32, u32)) -> Option<(u32, u32)> {
+    let r = rec?;
+    let applies = r.w > 0 && r.h > 0 && (r.base_w, r.base_h) == cfg && (r.w, r.h) != cfg;
+    applies.then_some((r.w, r.h))
+}
+
+/// Remove the stream-res file (best-effort), e.g. once it is found stale.
 pub fn clear_stream_res() {
     if let Some(path) = stream_res_path() {
         let _ = std::fs::remove_file(path);
@@ -1284,6 +1313,49 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_res_override_applies_only_to_its_base() {
+        let rec = |w, h, bw, bh| {
+            Some(StreamResRecord {
+                w,
+                h,
+                base_w: bw,
+                base_h: bh,
+            })
+        };
+        // Grown from today's configured size: build straight at the panel size.
+        assert_eq!(
+            stream_res_override(rec(3840, 2160, 1920, 1080), (1920, 1080)),
+            Some((3840, 2160))
+        );
+        // The user changed the configured size since: their choice wins.
+        assert_eq!(
+            stream_res_override(rec(3840, 2160, 1920, 1080), (2560, 1440)),
+            None
+        );
+        // Legacy record (no base) is never applied.
+        assert_eq!(
+            stream_res_override(rec(3840, 2160, 0, 0), (1920, 1080)),
+            None
+        );
+        // Nothing recorded, a zero size, or a record equal to config: no override.
+        assert_eq!(stream_res_override(None, (1920, 1080)), None);
+        assert_eq!(
+            stream_res_override(rec(0, 2160, 1920, 1080), (1920, 1080)),
+            None
+        );
+        assert_eq!(
+            stream_res_override(rec(1920, 1080, 1920, 1080), (1920, 1080)),
+            None
+        );
+    }
+
+    #[test]
+    fn stream_res_record_reads_legacy_json() {
+        let r: StreamResRecord = serde_json::from_str(r#"{"w":3840,"h":2160}"#).unwrap();
+        assert_eq!((r.w, r.h, r.base_w, r.base_h), (3840, 2160, 0, 0));
+    }
+
     use super::*;
 
     #[test]

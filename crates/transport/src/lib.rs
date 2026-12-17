@@ -3600,7 +3600,9 @@ async fn serve_stream(
                     if stats_beat.is_multiple_of(4) {
                         let s = conn.stats();
                         let (lost, cong) = (s.path.lost_packets, s.path.congestion_events);
-                        tracing::info!(
+                        // Per-tick path detail: debug. The host's per-minute
+                        // `stream summary` carries rtt/loss at info.
+                        tracing::debug!(
                             "quic path: cwnd={}KB rtt={}ms lost=+{} congestion=+{}",
                             s.path.cwnd / 1024,
                             s.path.rtt.as_millis(),
@@ -3696,7 +3698,7 @@ async fn serve_stream(
                             s.rtt.as_micros().min(u128::from(u32::MAX)) as u32,
                             Ordering::Relaxed,
                         );
-                        tracing::info!(
+                        tracing::debug!(
                             target: "compositor::wire",
                             "quic path: rtt={:.0}ms cwnd={} lost_1s={} loss={}permille lost_total={}",
                             s.rtt.as_secs_f32() * 1000.0,
