@@ -318,49 +318,136 @@ fn monitor_links(ports: &str, source: &str, stream_sink: &str) -> Vec<(String, S
     links
 }
 
-/// Move every sink-input that belongs to an app rendering into the virtual
-/// display (`WAYLAND_DISPLAY=<socket>` in its environment) onto `sink`. This
-/// catches game audio that bypassed `PULSE_SINK` — most importantly Steam
-/// titles, whose real game process is spawned by an already-running Steam and so
-/// never inherits the launch env. Best-effort and idempotent: moving an input
-/// already on `sink` is a harmless no-op. One pass; the caller loops it.
+/// Move every sink-input that belongs to a streamed app onto `sink`. An app
+/// counts as streamed when its process environment has either
+/// `WAYLAND_DISPLAY=<socket>` (it renders into the virtual display) or
+/// `PULSE_SINK=<sink>` (it was launched for the stream, including games started
+/// from Steam's gamescope Big Picture session, which render on gamescope's own
+/// display). This catches game audio that bypassed `PULSE_SINK`: Steam titles
+/// spawned by an already-running Steam, and apps that talk to PipeWire natively
+/// (SDL's PipeWire backend), which ignores `PULSE_SINK` and may also be pinned
+/// to the desktop output by WirePlumber's remembered per-app target.
+///
+/// The owning pid is read from the sink-input itself when present, else from
+/// its client: native PipeWire streams carry `application.process.id` only on
+/// the client object. Best-effort and idempotent: inputs already on `sink` are
+/// skipped. One pass; the caller loops it.
 #[cfg(target_os = "linux")]
 pub fn reconcile_virtual_display_audio(socket: &str, sink: &str) {
-    let Ok(out) = std::process::Command::new("pactl")
-        .args(["list", "sink-inputs"])
-        .output()
-    else {
+    let pactl = |args: &[&str]| {
+        std::process::Command::new("pactl")
+            .args(args)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    };
+    let Some(inputs) = pactl(&["list", "sink-inputs"]) else {
         return;
     };
-    let text = String::from_utf8_lossy(&out.stdout);
-    let want = format!("WAYLAND_DISPLAY={socket}");
-    for block in text.split("Sink Input #").skip(1) {
-        // The index is the first token of the block header.
-        let Some(id) = block.split_whitespace().next() else {
+    let inputs = parse_sink_inputs(&inputs);
+    if inputs.is_empty() {
+        return;
+    }
+    let sink_index = pactl(&["list", "short", "sinks"]).and_then(|t| sink_index_by_name(&t, sink));
+    // Only ask for clients when some input lacks its own pid.
+    let clients = if inputs.iter().any(|i| i.pid.is_none()) {
+        pactl(&["list", "clients"])
+            .map(|t| parse_client_pids(&t))
+            .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    for input in &inputs {
+        if sink_index.is_some() && input.sink == sink_index {
+            continue;
+        }
+        let pid = input
+            .pid
+            .clone()
+            .or_else(|| input.client.as_ref().and_then(|c| clients.get(c).cloned()));
+        let Some(pid) = pid else { continue };
+        let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
             continue;
         };
-        // `application.process.id = "1234"`
-        let pid = block
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("application.process.id = "))
-            .map(|v| v.trim().trim_matches('"'));
-        let Some(pid) = pid else { continue };
-        if process_targets_display(pid, &want) {
+        if environ_is_streamed(&environ, socket, sink) {
             let _ = std::process::Command::new("pactl")
-                .args(["move-sink-input", id, sink])
+                .args(["move-sink-input", &input.id, sink])
                 .output();
         }
     }
 }
 
-/// Does process `pid` have `WAYLAND_DISPLAY=<socket>` in its environment? Reads
-/// `/proc/<pid>/environ` (NUL-separated); any failure (gone, no perms) = false.
+/// One `pactl list sink-inputs` entry, reduced to what the reconciler needs.
 #[cfg(target_os = "linux")]
-fn process_targets_display(pid: &str, want: &str) -> bool {
-    let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
-        return false;
-    };
-    environ.split(|&b| b == 0).any(|e| e == want.as_bytes())
+#[derive(Debug, PartialEq)]
+struct SinkInput {
+    id: String,
+    /// Index of the sink it plays on (`Sink: 52`).
+    sink: Option<String>,
+    /// Index of its client (`Client: 16368`).
+    client: Option<String>,
+    /// `application.process.id`, when the input itself carries it.
+    pid: Option<String>,
+}
+
+#[cfg(target_os = "linux")]
+fn parse_sink_inputs(text: &str) -> Vec<SinkInput> {
+    text.split("Sink Input #")
+        .skip(1)
+        .filter_map(|block| {
+            let id = block.split_whitespace().next()?.to_string();
+            let field = |key: &str| {
+                block
+                    .lines()
+                    .find_map(|l| l.trim().strip_prefix(key))
+                    .map(|v| v.trim().trim_matches('"').to_string())
+                    .filter(|v| !v.is_empty())
+            };
+            Some(SinkInput {
+                id,
+                sink: field("Sink:"),
+                client: field("Client:"),
+                pid: field("application.process.id = "),
+            })
+        })
+        .collect()
+}
+
+/// Client index → `application.process.id`, from `pactl list clients`.
+#[cfg(target_os = "linux")]
+fn parse_client_pids(text: &str) -> std::collections::HashMap<String, String> {
+    text.split("Client #")
+        .skip(1)
+        .filter_map(|block| {
+            let id = block.split_whitespace().next()?.to_string();
+            let pid = block
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("application.process.id = "))
+                .map(|v| v.trim().trim_matches('"').to_string())?;
+            Some((id, pid))
+        })
+        .collect()
+}
+
+/// The index of sink `name` in `pactl list short sinks` output.
+#[cfg(target_os = "linux")]
+fn sink_index_by_name(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let mut cols = l.split('\t');
+        let idx = cols.next()?;
+        (cols.next()? == name).then(|| idx.to_string())
+    })
+}
+
+/// Does a NUL-separated `/proc/<pid>/environ` mark the process as streamed:
+/// `WAYLAND_DISPLAY=<socket>` or `PULSE_SINK=<sink>`?
+#[cfg(target_os = "linux")]
+fn environ_is_streamed(environ: &[u8], socket: &str, sink: &str) -> bool {
+    let display = format!("WAYLAND_DISPLAY={socket}");
+    let pulse = format!("PULSE_SINK={sink}");
+    environ
+        .split(|&b| b == 0)
+        .any(|e| e == display.as_bytes() || e == pulse.as_bytes())
 }
 
 /// Capture system audio (a sink monitor) as 20 ms stereo frames, Opus-encode
@@ -633,6 +720,95 @@ pub fn capture_opus(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    const SINK_INPUTS: &str = "Sink Input #15368
+\tDriver: PipeWire
+\tOwner Module: n/a
+\tClient: 15367
+\tSink: 52
+\tProperties:
+\t\tapplication.name = \"savagewind\"
+\t\tnode.name = \"savagewind\"
+Sink Input #200
+\tClient: 199
+\tSink: 2436
+\tProperties:
+\t\tapplication.process.id = \"4242\"
+";
+
+    #[test]
+    fn sink_inputs_parse_with_and_without_own_pid() {
+        let v = parse_sink_inputs(SINK_INPUTS);
+        assert_eq!(
+            v,
+            vec![
+                SinkInput {
+                    id: "15368".into(),
+                    sink: Some("52".into()),
+                    client: Some("15367".into()),
+                    pid: None,
+                },
+                SinkInput {
+                    id: "200".into(),
+                    sink: Some("2436".into()),
+                    client: Some("199".into()),
+                    pid: Some("4242".into()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn native_pipewire_stream_pid_comes_from_its_client() {
+        let clients = "Client #15367
+\tDriver: PipeWire
+\tProperties:
+\t\tapplication.process.binary = \"savagewind\"
+\t\tapplication.process.id = \"93026\"
+Client #32
+\tProperties:
+\t\tapplication.process.id = \"1315\"
+";
+        let pids = parse_client_pids(clients);
+        assert_eq!(pids.get("15367").map(String::as_str), Some("93026"));
+        assert_eq!(pids.get("32").map(String::as_str), Some("1315"));
+    }
+
+    #[test]
+    fn sink_index_found_by_exact_name() {
+        let sinks =
+            "52\talsa_output.pci-0000_0c_00.4.iec958-stereo\tPipeWire\ts32le 2ch 48000Hz\tRUNNING
+2436\tpharos_stream\tPipeWire\tfloat32le 2ch 48000Hz\tIDLE
+";
+        assert_eq!(
+            sink_index_by_name(sinks, "pharos_stream").as_deref(),
+            Some("2436")
+        );
+        assert_eq!(sink_index_by_name(sinks, "pharos"), None);
+    }
+
+    #[test]
+    fn streamed_by_display_or_by_pulse_sink() {
+        let env = |vars: &[&str]| vars.join("\0").into_bytes();
+        // Rendering into the virtual display.
+        assert!(environ_is_streamed(
+            &env(&["HOME=/h", "WAYLAND_DISPLAY=wayland-1"]),
+            "wayland-1",
+            "pharos_stream"
+        ));
+        // Big Picture launch: gamescope's X display, but stream sink in env.
+        assert!(environ_is_streamed(
+            &env(&["DISPLAY=:2", "PULSE_SINK=pharos_stream"]),
+            "wayland-1",
+            "pharos_stream"
+        ));
+        // Desktop app: neither marker (prefix matches must not count).
+        assert!(!environ_is_streamed(
+            &env(&["WAYLAND_DISPLAY=wayland-0", "PULSE_SINK=pharos_stream_old"]),
+            "wayland-1",
+            "pharos_stream"
+        ));
+    }
 
     /// One 20 ms stereo frame of a sine wave, advancing `phase`.
     fn sine_frame(freq: f32, phase: &mut f32) -> Vec<i16> {
