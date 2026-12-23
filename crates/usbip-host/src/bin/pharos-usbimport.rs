@@ -39,6 +39,16 @@ fn close_on_shutdown(endpoint: transport::UsbImportEndpoint) {
     });
 }
 
+/// The listener will accept nothing more. Normally that is our own shutdown, and
+/// [`close_on_shutdown`] exits the process within a second; returning before it
+/// does would cut off the close frames it is still sending. Outliving that means
+/// the listener died by itself, which is an error.
+#[cfg(any(target_os = "linux", windows))]
+async fn listener_closed() -> anyhow::Result<()> {
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    anyhow::bail!("USB relay listener closed unexpectedly")
+}
+
 #[cfg(target_os = "linux")]
 async fn wait_for_shutdown_signal() {
     use tokio::signal::unix::{signal, SignalKind};
@@ -116,7 +126,8 @@ mod imp {
 
         loop {
             let link = match transport::usb_import_accept(&endpoint).await {
-                Ok(l) => l,
+                Ok(Some(l)) => l,
+                Ok(None) => return crate::listener_closed().await,
                 Err(e) => {
                     tracing::error!("accept: {e:?}");
                     continue;
@@ -486,7 +497,8 @@ mod win {
 
         loop {
             let link = match transport::usb_import_accept(&endpoint).await {
-                Ok(l) => l,
+                Ok(Some(l)) => l,
+                Ok(None) => return crate::listener_closed().await,
                 Err(e) => {
                     tracing::error!("accept: {e:?}");
                     continue;
