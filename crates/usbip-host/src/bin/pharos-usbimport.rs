@@ -80,12 +80,17 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use std::collections::HashMap;
+    use std::net::IpAddr;
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     use anyhow::{bail, Context, Result};
     use nix::sys::socket::{socketpair, AddressFamily, SockFlag, SockType};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::{oneshot, OwnedMutexGuard};
 
     const VHCI: &str = "/sys/devices/platform/vhci_hcd.0";
 
@@ -132,6 +137,45 @@ mod imp {
     /// claim the same free vhci port before the status reflects it.
     static ATTACH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Which physical device a session carries: exporter address + device name.
+    type DeviceKey = (IpAddr, String);
+
+    /// One session per device at a time.
+    ///
+    /// An exporter that dies without closing its connection (app killed or
+    /// updated) leaves its session attached until the 20s idle timeout, so its
+    /// replacement used to show up as a *second* copy of the same pad. SDL and
+    /// Steam then latched onto the wrong interface of the new copy, and the pad
+    /// stayed dead in Steam until it was re-shared. A new session therefore
+    /// takes over: it stops the old one and waits for its device to be gone.
+    #[derive(Default)]
+    struct Sessions(std::sync::Mutex<HashMap<DeviceKey, Current>>);
+
+    #[derive(Default)]
+    struct Current {
+        /// Held by a session for as long as its device is attached.
+        attached: Arc<tokio::sync::Mutex<()>>,
+        /// Dropping this tells the session it has been replaced.
+        stop: Option<oneshot::Sender<()>>,
+    }
+
+    impl Sessions {
+        /// Replace any running session for `key`, returning once it has let go
+        /// of the device. The receiver resolves when we are replaced in turn.
+        async fn take_over(&self, key: DeviceKey) -> (OwnedMutexGuard<()>, oneshot::Receiver<()>) {
+            let (stop, replaced) = oneshot::channel();
+            let attached = {
+                let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                let current = map.entry(key).or_default();
+                current.stop = Some(stop);
+                current.attached.clone()
+            };
+            (attached.lock_owned().await, replaced)
+        }
+    }
+
+    static SESSIONS: std::sync::LazyLock<Sessions> = std::sync::LazyLock::new(Sessions::default);
+
     async fn serve(mut link: transport::UsbLink) -> Result<()> {
         // Hello, v1 or v2 — vhci only needs the v1 triplet (the v2 descriptor
         // block exists for the Windows bridge), but the endpoint advertises v2
@@ -140,6 +184,11 @@ mod imp {
             .await
             .context("read hello")?;
         let (name, devid, speed) = (hello.name, hello.devid, hello.speed);
+        let key = (link.remote().ip(), name.clone());
+        let (_attached, mut replaced) = SESSIONS.take_over(key).await;
+        if replaced.try_recv() == Err(oneshot::error::TryRecvError::Closed) {
+            return Ok(()); // a newer session arrived while we waited
+        }
         let (port, vhci_fd, relay_fd) = {
             let _guard = ATTACH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let port = find_free_port(speed >= 5)?;
@@ -170,7 +219,7 @@ mod imp {
         let mut recv = link.recv;
 
         // vhci → exporter (CMD_SUBMIT / CMD_UNLINK from the kernel).
-        let a = tokio::spawn(async move {
+        let mut a = tokio::spawn(async move {
             let mut buf = [0u8; 32 * 1024];
             loop {
                 match ur.read(&mut buf).await {
@@ -184,7 +233,7 @@ mod imp {
             }
         });
         // exporter → vhci (RET_SUBMIT / RET_UNLINK back to the kernel).
-        let b = tokio::spawn(async move {
+        let mut b = tokio::spawn(async move {
             let mut buf = [0u8; 32 * 1024];
             while let Ok(Some(n)) = recv.read(&mut buf).await {
                 if uw.write_all(&buf[..n]).await.is_err() {
@@ -192,13 +241,46 @@ mod imp {
                 }
             }
         });
-        let _ = tokio::join!(a, b);
+        let was_replaced = tokio::select! {
+            _ = async { tokio::join!(&mut a, &mut b) } => false,
+            _ = &mut replaced => true,
+        };
+        if was_replaced {
+            tracing::info!("'{name}' reconnected; dropping its old session on vhci port {port}");
+            a.abort();
+            b.abort();
+        }
 
         // Tear the port down so it's reusable.
         let _ = std::fs::write(format!("{VHCI}/detach"), format!("{port}"));
         let _ = vhci_fd; // held until here
         tracing::info!("detached vhci port {port}");
+        if was_replaced {
+            wait_until_gone(port).await;
+        }
         Ok(())
+    }
+
+    /// Wait (bounded) for a detached port to be free, plus a moment for the
+    /// removal to reach programs watching for hotplug, so the replacement never
+    /// overlaps the old device.
+    async fn wait_until_gone(port: u32) {
+        for _ in 0..40 {
+            let status = std::fs::read_to_string(format!("{VHCI}/status")).unwrap_or_default();
+            if port_is_free(&status, port) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    fn port_is_free(status: &str, port: u32) -> bool {
+        status.lines().skip(1).any(|line| {
+            let mut c = line.split_whitespace().skip(1);
+            c.next().and_then(|p| p.parse().ok()) == Some(port)
+                && c.next().and_then(|s| s.parse().ok()) == Some(4u32)
+        })
     }
 
     /// Find a free vhci port of the right speed class (hs ports for < SuperSpeed,
@@ -228,6 +310,48 @@ mod imp {
                 "high-speed"
             }
         );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test]
+        async fn a_reconnect_waits_for_the_old_session_to_let_go() {
+            let sessions = Sessions::default();
+            let pad = || (IpAddr::from([10, 0, 0, 2]), "Pad".to_string());
+            let other = (IpAddr::from([10, 0, 0, 2]), "Other".to_string());
+
+            let (held, mut replaced) = sessions.take_over(pad()).await;
+            let (_other, _keep) = sessions.take_over(other).await; // independent
+            assert_eq!(
+                replaced.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            );
+
+            let mut second = std::pin::pin!(sessions.take_over(pad()));
+            tokio::select! {
+                biased;
+                _ = &mut second => panic!("attached while the old session still held the device"),
+                r = &mut replaced => assert!(r.is_err()),
+            }
+            drop(held);
+            let (_held, mut replaced) = second.await;
+            assert_eq!(
+                replaced.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            );
+        }
+
+        #[test]
+        fn reads_port_state_from_vhci_status() {
+            let status = "hub port sta spd dev      sockfd local_busid\n\
+                          hs  0000 004 000 00000000 000000 0-0\n\
+                          hs  0001 006 003 00000450 000010 5-2\n";
+            assert!(port_is_free(status, 0));
+            assert!(!port_is_free(status, 1));
+            assert!(!port_is_free(status, 2));
+        }
     }
 }
 
