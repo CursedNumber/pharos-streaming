@@ -1112,6 +1112,28 @@ pub fn start_usb_export(
     handle
 }
 
+/// Reset a USB device through its usbfs descriptor (`UsbDeviceConnection`'s
+/// `fileDescriptor`), the software version of replugging it. Android has no
+/// public API for this. Returns 0, or a negative errno.
+#[uniffi::export]
+pub fn usb_reset_device(fd: i32) -> i32 {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        // _IO('U', 20) from linux/usbdevice_fs.h.
+        const USBDEVFS_RESET: u32 = 0x5514;
+        // SAFETY: this ioctl takes no argument; a bad fd just fails.
+        if unsafe { libc::ioctl(fd, USBDEVFS_RESET as _) } < 0 {
+            return -std::io::Error::last_os_error().raw_os_error().unwrap_or(5);
+        }
+        0
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = fd;
+        -38 // ENOSYS
+    }
+}
+
 /// Thin wrapper around [`usb_export_run`]: its only job is to guarantee that
 /// `sink.on_end(...)` fires exactly once, on every exit path. Without this funnel
 /// an early `?`-bail (bad address, QUIC connect failure, handshake write error)

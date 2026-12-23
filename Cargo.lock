@@ -1252,6 +1252,7 @@ dependencies = [
  "core-proto",
  "core-usbip",
  "hex",
+ "libc",
  "paranoid-android",
  "thiserror 2.0.18",
  "tokio",

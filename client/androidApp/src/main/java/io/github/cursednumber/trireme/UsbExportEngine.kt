@@ -28,6 +28,7 @@ import uniffi.core_ffi.UsbInterfaceInfo
 import uniffi.core_ffi.UsbTransfer
 import uniffi.core_ffi.UsbTransferResult
 import uniffi.core_ffi.startUsbExport
+import uniffi.core_ffi.usbResetDevice
 
 private const val TAG = "TriremeUSB"
 
@@ -148,6 +149,9 @@ class UsbExportEngine private constructor(context: Context) {
     private val usb = app.getSystemService(Context.USB_SERVICE) as UsbManager
     private val store = UsbStore(app)
     private val active = ConcurrentHashMap<Int, ActiveExport>()
+    /** Devices that went silent and are being revived ([onSilent]); [tick] leaves
+     *  them alone. The value identifies the revive thread that owns the entry. */
+    private val reviving = ConcurrentHashMap<Int, Any>()
     // Devices we've shown an "Allow access?" dialog for THIS SESSION — we do not auto-
     // re-ask. requestMissingPermissions() runs on every onResume, and the system dialog
     // itself pauses→resumes us, so re-asking would re-prompt after every Cancel forever
@@ -210,6 +214,7 @@ class UsbExportEngine private constructor(context: Context) {
         looping = false
         handler.removeCallbacks(supervisor)
         for (k in active.keys.toList()) stopExport(k)
+        reviving.clear()
         askedPerm.clear() // receiver gone → no result will arrive to clear these
         runCatching { app.unregisterReceiver(permReceiver) }
         wifiLock?.let { if (it.isHeld) it.release() }
@@ -303,6 +308,7 @@ class UsbExportEngine private constructor(context: Context) {
         // off, but if it's flipped off mid-session this reclaims every device.
         if (!store.usbIpEnabled()) {
             for (k in active.keys.toList()) stopExport(k)
+            reviving.clear()
             onIdle?.invoke()
             return
         }
@@ -322,9 +328,12 @@ class UsbExportEngine private constructor(context: Context) {
             Log.i(TAG, "device ${"%08x".format(k)} unplugged; stopping export")
             stopExport(k)
         }
+        reviving.keys.retainAll(presentKeys) // a replugged device starts afresh
         for (e in entries.values) {
             val k = key(e.vid, e.pid)
-            if (e.enabled && !e.blocked && presentKeys.contains(k) && !active.containsKey(k)) {
+            if (e.enabled && !e.blocked && presentKeys.contains(k) && !active.containsKey(k) &&
+                !reviving.containsKey(k)
+            ) {
                 val dev = byKey[k]!!
                 // The loop only exports devices that already have permission; it
                 // never prompts. Permission is granted from the foreground export
@@ -341,6 +350,7 @@ class UsbExportEngine private constructor(context: Context) {
     }
 
     private fun stopExport(k: Int) {
+        reviving.remove(k)
         active.remove(k)?.let { it.handle.cancel(); it.sink.shutdown() }
     }
 
@@ -361,7 +371,12 @@ class UsbExportEngine private constructor(context: Context) {
                 endpoints[epKey(ep.endpointNumber, dirIn)] = ep
             }
         }
-        val sink = TransferSink(conn, endpoints) { err -> onExportEnd(entry, err) }
+        val sink = TransferSink(conn, endpoints) { sink, end ->
+            when (end) {
+                is SinkEvent.Ended -> onExportEnd(entry, sink, end.error)
+                is SinkEvent.Silent -> onSilent(dev, entry, sink, end.ep)
+            }
+        }
         val devid = dev.deviceId.toUInt()
         Log.i(TAG, "exporting '${entry.name}' [${hex(entry.vid)}:${hex(entry.pid)}] → ${store.pharos()}")
         val handle = startUsbExport(store.pharos(), entry.name, devid, 3u, deviceInfo(dev), sink) // speed 3 = high
@@ -403,8 +418,89 @@ class UsbExportEngine private constructor(context: Context) {
         return bcd.toUShort()
     }
 
-    private fun onExportEnd(entry: Entry, error: String?) {
-        active.remove(key(entry.vid, entry.pid))?.sink?.shutdown()
+    /**
+     * The pad stopped sending while still plugged in. Take it off the host at
+     * once, so the game lets go of whatever was held, then revive it in the
+     * background. It is only shared again once it answers: attaching a mute pad
+     * makes Steam and SDL settle on its unused Xbox interface.
+     */
+    private fun onSilent(dev: UsbDevice, entry: Entry, sink: TransferSink, ep: Int) {
+        val k = key(entry.vid, entry.pid)
+        val export = active[k]?.takeIf { it.sink === sink } ?: return
+        val owner = Any()
+        reviving[k] = owner // before leaving `active`, or tick() would re-export it
+        active.remove(k)
+        export.handle.cancel()
+        sink.shutdown()
+        Log.w(TAG, "'${entry.name}' went silent for ${PadSilenceWatch.SILENCE_MS} ms; released it on the host")
+        Thread({ revive(dev, entry, ep, owner) }, "usb-revive").start()
+    }
+
+    private fun revive(dev: UsbDevice, entry: Entry, ep: Int, owner: Any) {
+        val k = key(entry.vid, entry.pid)
+        val t0 = System.nanoTime()
+        var attempt = 0
+        while (reviving[k] === owner) {
+            if (usb.deviceList.values.none { it.deviceId == dev.deviceId }) {
+                Log.w(TAG, "'${entry.name}' left USB while silent")
+                reviving.remove(k, owner)
+                return
+            }
+            // First just ask, to learn whether a reset is what brings it back.
+            val reset = attempt % 5 == 1
+            val alive = runCatching { probe(dev, ep, reset) }.getOrElse {
+                Log.w(TAG, "revive '${entry.name}': $it")
+                false
+            }
+            if (alive) {
+                val ms = (System.nanoTime() - t0) / 1_000_000
+                Log.i(TAG, "'${entry.name}' answers again after $ms ms (attempt ${attempt + 1}, USB reset: $reset)")
+                handler.post { if (reviving.remove(k, owner) && looping) tick() }
+                return
+            }
+            if (attempt < 3 || attempt % 20 == 0) {
+                Log.w(TAG, "'${entry.name}' still silent (attempt ${attempt + 1}, USB reset: $reset)")
+            }
+            if (attempt++ > 0) Thread.sleep(2000)
+        }
+    }
+
+    /** Whether the pad answers a query on the vendor interface that owns [ep]. */
+    private fun probe(dev: UsbDevice, ep: Int, reset: Boolean): Boolean {
+        val iface = (0 until dev.interfaceCount).map { dev.getInterface(it) }.firstOrNull { i ->
+            (0 until i.endpointCount).any {
+                val e = i.getEndpoint(it)
+                e.endpointNumber == ep && e.direction == UsbConstants.USB_DIR_IN
+            }
+        } ?: return false
+        val eps = (0 until iface.endpointCount).map { iface.getEndpoint(it) }
+        val input = eps.first { it.direction == UsbConstants.USB_DIR_IN && it.endpointNumber == ep }
+        val output = eps.firstOrNull { it.direction == UsbConstants.USB_DIR_OUT } ?: return false
+        val conn = usb.openDevice(dev) ?: return false
+        try {
+            if (reset) {
+                val rc = usbResetDevice(conn.fileDescriptor)
+                Log.i(TAG, "USB reset: ${if (rc == 0) "ok" else "failed ($rc)"}")
+                Thread.sleep(500)
+            }
+            if (!conn.claimInterface(iface, true)) return false
+            val q = PadSilenceWatch.GET_INFO
+            conn.bulkTransfer(output, q, q.size, 200)
+            val buf = ByteArray(input.maxPacketSize)
+            repeat(10) {
+                if (conn.bulkTransfer(input, buf, buf.size, 50) >= 2 && PadSilenceWatch.isFrame(buf)) return true
+            }
+            return false
+        } finally {
+            conn.close()
+        }
+    }
+
+    private fun onExportEnd(entry: Entry, sink: TransferSink, error: String?) {
+        val k = key(entry.vid, entry.pid)
+        // A late end of an old export must not take down its replacement.
+        active[k]?.takeIf { it.sink === sink }?.let { active.remove(k, it) }
+        sink.shutdown()
         Log.i(TAG, "export of '${entry.name}' ended: ${error ?: "ok"}")
     }
 
@@ -435,14 +531,22 @@ class UsbExportEngine private constructor(context: Context) {
     }
 }
 
+/** What a [TransferSink] tells the engine. */
+sealed interface SinkEvent {
+    class Ended(val error: String?) : SinkEvent
+    /** The pad went silent on IN endpoint [ep]; see [PadSilenceWatch]. */
+    class Silent(val ep: Int) : SinkEvent
+}
+
 /** The Kotlin hardware backend the Rust core calls per URB. */
 class TransferSink(
     private val conn: UsbDeviceConnection,
     private val endpoints: Map<Int, UsbEndpoint>,
-    private val onEndCb: (String?) -> Unit,
+    private val onEvent: (TransferSink, SinkEvent) -> Unit,
 ) : UsbTransfer {
     private val timeout = 1000
     @Volatile private var closed = false
+    private val silence = PadSilenceWatch()
 
     /** Stop in-flight transfers and release the device. Closing the connection
      *  unblocks a pending bulkTransfer (it returns < 0); `closed` makes the
@@ -489,6 +593,7 @@ class TransferSink(
             val n = conn.bulkTransfer(endpoint, buf, buf.size, timeout)
             if (n < 0) UsbTransferResult(-110, 0, ByteArray(0)) else UsbTransferResult(0, n, buf.copyOf(n))
         } else {
+            silence.onHostWrite(outData)
             val n = conn.bulkTransfer(endpoint, outData, outData.size, timeout)
             if (n < 0) UsbTransferResult(-110, 0, ByteArray(0)) else UsbTransferResult(0, maxOf(n, 0), ByteArray(0))
         }
@@ -503,18 +608,24 @@ class TransferSink(
         var fastFails = 0
         while (!closed) {
             val t0 = System.nanoTime()
-            val n = conn.bulkTransfer(ep, buf, buf.size, 50) // 50ms slices: limits CMD_UNLINK drop window
-            if (n >= 0) return UsbTransferResult(0, n, buf.copyOf(n))
+            val n = conn.bulkTransfer(ep, buf, buf.size, PadSilenceWatch.READ_SLICE_MS) // short slices limit the CMD_UNLINK drop window
+            if (n >= 0) {
+                silence.onReport(ep.endpointNumber, buf, n)
+                return UsbTransferResult(0, n, buf.copyOf(n))
+            }
             // n < 0: idle timeout (re-pend) or error. Near-instant returns ⇒ gone.
-            if ((System.nanoTime() - t0) / 1_000_000 < 50) {
+            if ((System.nanoTime() - t0) / 1_000_000 < PadSilenceWatch.READ_SLICE_MS) {
                 if (++fastFails >= 10) return UsbTransferResult(-19, 0, ByteArray(0))
                 try { Thread.sleep(20) } catch (_: InterruptedException) {}
             } else {
                 fastFails = 0
+                if (!closed && silence.onSilentSlice(ep.endpointNumber)) {
+                    onEvent(this, SinkEvent.Silent(ep.endpointNumber))
+                }
             }
         }
         return UsbTransferResult(-19, 0, ByteArray(0)) // cancelled
     }
 
-    override fun onEnd(error: String?) = onEndCb(error)
+    override fun onEnd(error: String?) = onEvent(this, SinkEvent.Ended(error))
 }

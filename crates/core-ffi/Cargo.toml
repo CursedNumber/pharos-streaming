@@ -38,3 +38,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Android, so desktop/iOS builds are unaffected).
 [target.'cfg(target_os = "android")'.dependencies]
 paranoid-android = "0.2"
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
+libc = "0.2"
