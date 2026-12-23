@@ -11,10 +11,12 @@
        1118:654   = 045e:028e  Flydigi Vader (XInput / Xbox 360 mode)
        1204:9234  = 04b4:2412  Flydigi Vader (Cypress bridge / NS composite mode)
        1406:8201  = 057e:2009  Switch Pro / Flydigi Vader (NS mode)
+       14295:9217 = 37d7:2401  Flydigi Vader 5 Pro
        9047:1540  = 2357:0604  TP-LINK USB Bluetooth dongle (verify on device) -->
 <resources>
     <usb-device vendor-id="1118" product-id="654" />
     <usb-device vendor-id="1204" product-id="9234" />
     <usb-device vendor-id="1406" product-id="8201" />
+    <usb-device vendor-id="14295" product-id="9217" />
     <usb-device vendor-id="9047" product-id="1540" />
 </resources>

@@ -39,7 +39,8 @@ import kotlin.concurrent.thread
  *
  * Threading mirrors [HevcDecoder]: packets are queued by the callback and
  * consumed on a dedicated decode thread. The queue drops the oldest packet when
- * full (audio is unreliable anyway — a tiny gap beats growing latency).
+ * full (audio is unreliable anyway — a tiny gap beats growing latency), and
+ * [trimBacklog] skips packets that are only ever waiting, never needed.
  */
 class OpusAudioPlayer(context: Context) {
     private val sampleRate = 48000
@@ -54,6 +55,9 @@ class OpusAudioPlayer(context: Context) {
     private var ptsUs = 0L
     private var played = 0L
     private var writtenFrames = 0 // wraps like AudioTrack.playbackHeadPosition
+    private var windowPackets = 0
+    private var windowMinDepth = Int.MAX_VALUE
+    private var windows = 0
 
     init {
         val fmt = MediaFormat.createAudioFormat("audio/opus", sampleRate, channels)
@@ -214,6 +218,30 @@ class OpusAudioPlayer(context: Context) {
         writeFully(pcm)
     }
 
+    /**
+     * Catch up when sound has fallen behind. Packets arrive exactly as fast as
+     * they play, so any that pile up (while the stream starts, or after a stall)
+     * would delay the sound for the rest of the session. Jitter empties the queue
+     * now and then; a backlog never does. So the lowest depth seen over a window
+     * is pure delay, and skipping that many packets can't starve the track.
+     * Called once per packet taken from [queue].
+     */
+    private fun trimBacklog() {
+        windowMinDepth = minOf(windowMinDepth, queue.size)
+        if (++windowPackets < BACKLOG_WINDOW) return
+        val standing = windowMinDepth
+        windowPackets = 0
+        windowMinDepth = Int.MAX_VALUE
+        if (standing >= 2) {
+            repeat(standing) { queue.poll() }
+            Log.i(TAG, "sound was ${standing * PACKET_MS} ms behind; skipped ahead")
+        }
+        if (windows++ % LOG_EVERY_WINDOWS == 0) {
+            val trackMs = (writtenFrames - track.playbackHeadPosition) * 1000 / sampleRate
+            Log.i(TAG, "audio delay: queue=${queue.size * PACKET_MS}ms (standing ${standing * PACKET_MS}ms) track=${trackMs}ms")
+        }
+    }
+
     private fun writeFully(pcm: ByteArray) {
         val n = track.write(pcm, 0, pcm.size)
         if (n > 0) writtenFrames += n / bytesPerFrame
@@ -228,6 +256,7 @@ class OpusAudioPlayer(context: Context) {
             while (running) {
                 val pkt = queue.poll(50, TimeUnit.MILLISECONDS)
                 if (pkt != null) {
+                    trimBacklog()
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
                         val buf = codec.getInputBuffer(inIdx)!!
@@ -286,5 +315,7 @@ class OpusAudioPlayer(context: Context) {
         private const val TAG = "TriremeAudio"
         private const val PACKET_MS = 20
         private const val CUSHION_MS = 60
+        private const val BACKLOG_WINDOW = 50 // packets = 1 s
+        private const val LOG_EVERY_WINDOWS = 30
     }
 }
