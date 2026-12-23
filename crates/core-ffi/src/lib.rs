@@ -15,6 +15,8 @@
 
 uniffi::setup_scaffolding!();
 
+mod usb_int_in;
+
 use tokio_util::sync::CancellationToken;
 
 /// Structured info handed to the client on connect — proves a record crosses
@@ -1175,10 +1177,13 @@ async fn usb_export_run(
     link.send.write_all(&hello_bytes).await?;
 
     // Pipeline URBs: each is serviced on a blocking thread so a pending
-    // interrupt-IN (e.g. an HID gamepad waiting for input, or HCI events) never
-    // blocks other URBs (control commands, OUT/rumble). A single writer task
-    // serializes the replies back onto the stream.
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(256);
+    // transfer never blocks the others (control commands, OUT/rumble).
+    // Interrupt-IN (an HID gamepad waiting for input, HCI events) can pend
+    // forever, so it goes through one reader per endpoint instead. A single
+    // writer task serializes the replies back onto the stream. Unbounded so
+    // replies can be queued under a lock; the host's outstanding URBs bound it.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let int_in = usb_int_in::IntInReaders::new(sink.clone(), tx.clone());
     let mut send = link.send;
     let writer = tokio::spawn(async move {
         while let Some(bytes) = rx.recv().await {
@@ -1230,7 +1235,11 @@ async fn usb_export_run(
                     if !iso.is_empty() && recv.read_exact(&mut iso).await.is_err() {
                         break Ok(());
                     }
-                    let _ = tx.send(RetSubmit::iso_reject(&cmd, -22).to_bytes()).await;
+                    let _ = tx.send(RetSubmit::iso_reject(&cmd, -22).to_bytes());
+                    continue;
+                }
+                if usb_int_in::IntInReaders::handles(&cmd) {
+                    int_in.submit(cmd);
                     continue;
                 }
                 let seqnum = cmd.basic.seqnum;
@@ -1251,18 +1260,20 @@ async fn usb_export_run(
                     ret.actual_length = r.actual_length;
                     ret.data = r.data;
                     // Remove from in_flight; if it was CMD_UNLINKed while running,
-                    // drop the reply — vhci already freed the URB slot.
+                    // drop the reply — vhci already freed the URB slot. Sent
+                    // under the lock so a racing CMD_UNLINK can't be
+                    // acknowledged ahead of this reply.
                     let mut s = ss.lock().unwrap();
                     s.in_flight.remove(&seqnum);
                     let was_unlinked = s.unlinked.remove(&seqnum);
-                    drop(s);
                     if !was_unlinked {
-                        let _ = txc.blocking_send(ret.to_bytes());
+                        let _ = txc.send(ret.to_bytes());
                     }
                 });
             }
             USBIP_CMD_UNLINK => {
                 let u = CmdUnlink::parse(&hdr).expect("checked command");
+                int_in.unlink(u.unlink_seqnum);
                 {
                     let mut s = seq_state.lock().unwrap();
                     // Only suppress if the submit is still in flight; if it
@@ -1272,12 +1283,13 @@ async fn usb_export_run(
                         s.unlinked.insert(u.unlink_seqnum);
                     }
                 }
-                let _ = tx.send(ret_unlink(&u, 0)).await;
+                let _ = tx.send(ret_unlink(&u, 0));
             }
             other => break Err(anyhow::anyhow!("unexpected USB/IP command {other}")),
         }
     };
     drop(tx);
+    drop(int_in);
     // Flush replies already queued, but never wait on the in-flight transfers
     // themselves: each holds a `tx` clone, and a pending interrupt-IN only
     // returns when the device sends a report or the Kotlin sink is shut down.
