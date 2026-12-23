@@ -5205,20 +5205,22 @@ pub async fn usb_import_close(endpoint: &UsbImportEndpoint) {
 /// Accept one exporter connection and its relay stream on the listener. Low
 /// latency: the stream is used raw (no extra framing) so a URB hits the wire as
 /// soon as it's written.
-pub async fn usb_import_accept(endpoint: &Endpoint) -> Result<UsbLink> {
-    let incoming = endpoint
-        .accept()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("USB relay endpoint closed"))?;
+///
+/// `Ok(None)` means the listener itself is closed and will never accept again:
+/// stop looping. An `Err` concerns only the one connection.
+pub async fn usb_import_accept(endpoint: &Endpoint) -> Result<Option<UsbLink>> {
+    let Some(incoming) = endpoint.accept().await else {
+        return Ok(None);
+    };
     let conn = incoming.await?;
     let (send, recv) = conn.accept_bi().await?;
-    Ok(UsbLink {
+    Ok(Some(UsbLink {
         send,
         recv,
         conn,
         _endpoint: None,
         importer_v2: false,
-    })
+    }))
 }
 
 /// Trireme (export side): open a persistent USB-relay connection to Pharos and the
@@ -5978,6 +5980,15 @@ mod tests {
         assert_eq!(received, data);
     }
 
+    /// A closed import listener must say so, not report an endless string of
+    /// failed connections (the importer's accept loop used to spin on that).
+    #[tokio::test]
+    async fn usb_import_accept_ends_when_listener_closes() {
+        let ep = super::usb_import_endpoint("127.0.0.1:0".parse().unwrap()).unwrap();
+        super::usb_import_close(&ep).await;
+        assert!(super::usb_import_accept(&ep).await.unwrap().is_none());
+    }
+
     /// A multi-NIC host whose first address is dead (a bound but silent UDP
     /// socket: nothing answers the QUIC handshake) must still get the export
     /// via the next candidate.
@@ -5995,7 +6006,7 @@ mod tests {
             let addr = endpoint.local_addr().unwrap();
             let ep = endpoint.clone();
             let server = tokio::spawn(async move {
-                let mut link = super::usb_import_accept(&ep).await.unwrap();
+                let mut link = super::usb_import_accept(&ep).await.unwrap().unwrap();
                 let mut hello = [0u8; 4];
                 link.recv.read_exact(&mut hello).await.unwrap();
                 link
@@ -6030,7 +6041,7 @@ mod tests {
             let endpoint = super::usb_import_endpoint((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
             let live_addr = endpoint.local_addr().unwrap();
             let server = tokio::spawn(async move {
-                let mut link = super::usb_import_accept(&endpoint).await.unwrap();
+                let mut link = super::usb_import_accept(&endpoint).await.unwrap().unwrap();
                 let mut hello = [0u8; 4];
                 link.recv.read_exact(&mut hello).await.unwrap();
                 hello
@@ -6059,7 +6070,7 @@ mod tests {
 
             // Pharos side: read the exporter's hello, reply (the URB direction).
             let server = tokio::spawn(async move {
-                let mut link = super::usb_import_accept(&endpoint).await.unwrap();
+                let mut link = super::usb_import_accept(&endpoint).await.unwrap().unwrap();
                 let mut hello = [0u8; 4];
                 link.recv.read_exact(&mut hello).await.unwrap();
                 link.send.write_all(b"CMD0").await.unwrap();
@@ -6115,11 +6126,11 @@ mod tests {
             let expect = hello.clone();
             let server = tokio::spawn(async move {
                 // New exporter: the importer must read back a v2 hello intact.
-                let mut a = super::usb_import_accept(&endpoint).await.unwrap();
+                let mut a = super::usb_import_accept(&endpoint).await.unwrap().unwrap();
                 let got = super::read_usb_hello(&mut a.recv).await.unwrap();
                 assert_eq!(got, expect, "v2 hello must round-trip");
                 // Legacy exporter: raw v1 bytes must parse with desc == None.
-                let mut b = super::usb_import_accept(&endpoint).await.unwrap();
+                let mut b = super::usb_import_accept(&endpoint).await.unwrap().unwrap();
                 let got = super::read_usb_hello(&mut b.recv).await.unwrap();
                 assert_eq!(got.name, "Old");
                 assert_eq!((got.devid, got.speed), (7, 3));
