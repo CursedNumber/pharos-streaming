@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
+import android.view.Choreographer
 import android.view.Display
 import android.view.Surface
 import java.util.concurrent.LinkedBlockingQueue
@@ -53,7 +54,7 @@ private const val JOIN_TIMEOUT_MS = 200L
 enum class PaceMode {
     LOW_LATENCY, // depth-1, drop-stale, low-latency decode, present now. Min latency.
     BALANCED,    // small jitter buffer, present now. Absorbs network jitter.
-    SMOOTH,      // deeper buffer, present on a timed cadence (~V-sync). Smoothest.
+    SMOOTH,      // book each frame its own screen refresh (RefreshPacer). Smoothest.
     VRR,         // request the panel's best mode + hint source cadence. Low latency AND smooth.
 }
 
@@ -104,6 +105,8 @@ data class DecoderStats(
     val capacity: Int,
     val drops: Long,
     val decodeLagMs: Long,
+    /// SMOOTH only: how long frames were held to line up with the panel; else null.
+    val holdMs: Float?,
     val pace: PaceMode,
 )
 
@@ -213,9 +216,9 @@ class HevcDecoder(
     @Volatile private var outW = cfgW
     @Volatile private var outH = cfgH
 
-    private val frameDurNs = 1_000_000_000L / FPS
-    private var baseNs = 0L // SMOOTH: cadence anchor
-    private var presented = 0L
+    private val pacer = if (pace == PaceMode.SMOOTH) RefreshPacer(caps.chosenRefresh) else null
+    private var emptyPolls = 0
+    private var inFlight = 0 // units fed to the codec whose frames aren't out yet
 
     // Rolling cadence measurement. The host doesn't advertise its fps yet, so we
     // measure the real present rate from arriving frames and (VRR) re-hint the
@@ -249,7 +252,8 @@ class HevcDecoder(
         // only path the MTK OMX decoder gets right), so the hints would only make
         // the codec pre-allocate panel-native buffers it never adapts into.
         val fmt = MediaFormat.createVideoFormat(mime, cfgW, cfgH)
-        if ((pace == PaceMode.LOW_LATENCY || pace == PaceMode.VRR) && Build.VERSION.SDK_INT >= 30) {
+        // SMOOTH too: it adds its own small, bounded delay, so the codec shouldn't.
+        if (pace != PaceMode.BALANCED && Build.VERSION.SDK_INT >= 30) {
             fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
         codec.configure(fmt, surface, null, 0)
@@ -261,6 +265,7 @@ class HevcDecoder(
             Handler(renderedThread.looper),
         )
         codec.start()
+        if (pacer != null) Handler(renderedThread.looper).post { sampleVsync(pacer) }
         if (pace == PaceMode.VRR) hintSourceCadence()
         decodeThread = thread(name = "hevc-decode") { loop() }
         // ALWAYS log codec name + HW accel — this is the one diagnostic that
@@ -390,8 +395,17 @@ class HevcDecoder(
         val info = MediaCodec.BufferInfo()
         try {
             while (running) {
-                val unit = queue.poll(50, TimeUnit.MILLISECONDS)
-                if (unit != null) {
+                // SMOOTH collects a frame as soon as it is decoded. The other modes pick
+                // it up when the next unit arrives, up to a frame later; that wait would
+                // stack on top of the pacer's own.
+                val waitMs = if (pacer != null && inFlight > 0) 2L else 50L
+                val unit = queue.poll(waitMs, TimeUnit.MILLISECONDS)
+                if (unit == null) {
+                    // A frame the codec swallowed would keep inFlight above 0 (and this
+                    // loop busy) for good; nothing takes this long to decode.
+                    if (++emptyPolls >= 50) inFlight = 0
+                } else {
+                    emptyPolls = 0
                     val au = unit.data
                     pacing.onArrived(unit.gapNs)
                     val inIdx = codec.dequeueInputBuffer(10_000)
@@ -403,9 +417,10 @@ class HevcDecoder(
                         // decode-lag metric measures REAL feed→present latency. The old
                         // synthetic frameDur-spaced PTS assumed 60fps and went nonsense
                         // (negative) at other rates. Presentation is unaffected: VRR/
-                        // LOW_LATENCY present immediately and SMOOTH paces off its own clock.
+                        // LOW_LATENCY present immediately and SMOOTH paces off the panel.
                         val ptsUs = (System.nanoTime() - firstFeedNs).coerceAtLeast(0) / 1000
                         codec.queueInputBuffer(inIdx, 0, au.size, ptsUs, 0)
+                        inFlight++
                     }
                 }
                 var outIdx = codec.dequeueOutputBuffer(info, 0)
@@ -413,6 +428,7 @@ class HevcDecoder(
                     // Record the PTS of the frame about to be presented so the
                     // debug trace / HUD can compute wall-clock − last_presented_pts.
                     lastPresentedPtsUs.set(info.presentationTimeUs)
+                    if (inFlight > 0) inFlight--
                     pacing.onReleased(info.presentationTimeUs, System.nanoTime())
                     present(outIdx)
                     outIdx = codec.dequeueOutputBuffer(info, 0)
@@ -456,16 +472,39 @@ class HevcDecoder(
         }
     }
 
+    /// Keep [pacer] on the panel's real refresh timing: twice a second, watch a few
+    /// refreshes in a row. The shortest gap between them identifies the rate actually
+    /// running (a multi-rate panel may not be at the one we asked for).
+    private fun sampleVsync(pacer: RefreshPacer) {
+        val choreographer = Choreographer.getInstance()
+        var last = 0L
+        var gap = Long.MAX_VALUE
+        var seen = 0
+        choreographer.postFrameCallback(object : Choreographer.FrameCallback {
+            override fun doFrame(atNs: Long) {
+                if (!running) return
+                if (last != 0L && atNs > last) gap = minOf(gap, atNs - last)
+                last = atNs
+                if (++seen < 5) {
+                    choreographer.postFrameCallback(this)
+                    return
+                }
+                val hz = 1e9f / gap
+                pacer.onVsync(atNs, caps.refreshRates.minByOrNull { kotlin.math.abs(it - hz) } ?: hz)
+                last = 0L
+                gap = Long.MAX_VALUE
+                seen = 0
+                choreographer.postFrameCallbackDelayed(this, 500)
+            }
+        })
+    }
+
     private fun present(outIdx: Int) {
-        if (pace == PaceMode.SMOOTH) {
-            // Even cadence, offset by a 2-frame jitter buffer; the surface flip
-            // is aligned to vsync at the requested presentation time.
-            val now = System.nanoTime()
-            if (baseNs == 0L) baseNs = now + 2 * frameDurNs
-            codec.releaseOutputBuffer(outIdx, baseNs + presented * frameDurNs)
-            presented++
+        val at = pacer?.schedule(System.nanoTime()) ?: 0L
+        if (at != 0L) {
+            codec.releaseOutputBuffer(outIdx, at)
         } else {
-            // LOW_LATENCY / BALANCED / VRR: present immediately.
+            // LOW_LATENCY / BALANCED / VRR, or no refresh timing yet: present immediately.
             codec.releaseOutputBuffer(outIdx, true)
         }
         measureCadence()
@@ -552,6 +591,7 @@ class HevcDecoder(
                 capacity = capacity,
                 drops = totalDrops.get(),
                 decodeLagMs = lagMs,
+                holdMs = pacer?.holdMs,
                 pace = pace,
             )
         )

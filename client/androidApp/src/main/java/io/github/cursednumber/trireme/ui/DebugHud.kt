@@ -98,7 +98,8 @@ fun DebugHud(modifier: Modifier = Modifier) {
         } else {
             val codecShort = if (m.mime.endsWith("av01")) "AV1" else "HEVC"
             // "pace X" = the CLIENT pacing policy (PaceMode), not a panel mode — see panel line.
-            HudLine("$codecShort ${if (m.hw) "hw" else "SW"} · pace ${m.pace}")
+            HudLine("$codecShort ${if (m.hw) "hw" else "SW"} · pace ${m.pace}" +
+                (m.holdMs?.let { " +${"%.0f".format(it)}ms" } ?: ""))
             HudLine("${m.width}x${m.height} · decoded ${"%.1f".format(m.fps)}fps")
             val p = m.pacing
             if (p == null) {
