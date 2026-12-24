@@ -147,7 +147,7 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
         val paceValue = stringResource(paceLabelRes(effective))
         SettingRow(
             title = stringResource(R.string.settings_pace),
-            summary = stringResource(R.string.settings_pace_summary),
+            summary = stringResource(paceSummaryRes(effective)),
             trailing = paceValue,
             // a11y: announce the current pace as the row's state, not just the visual trailing.
             state = stringResource(R.string.settings_pace_state, paceValue),
@@ -793,6 +793,14 @@ private fun AboutRow(version: String) {
 
 private fun PaceChoice.next(): PaceChoice =
     PaceChoice.entries[(ordinal + 1) % PaceChoice.entries.size]
+
+/** The pace row's description: what the current choice does. */
+private fun paceSummaryRes(choice: PaceChoice): Int = when (choice) {
+    PaceChoice.LowLatency -> R.string.settings_pace_summary_low_latency
+    PaceChoice.Balanced -> R.string.settings_pace_summary_balanced
+    PaceChoice.Smooth -> R.string.settings_pace_summary_smooth
+    PaceChoice.Vrr -> R.string.settings_pace_summary_vrr
+}
 
 /** Map the UI choice to the decoder's pace enum (StreamHub applies it live). */
 private fun PaceChoice.toPaceMode(): PaceMode = when (this) {

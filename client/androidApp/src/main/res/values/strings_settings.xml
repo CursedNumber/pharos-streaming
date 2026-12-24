@@ -9,7 +9,10 @@
 
     <!-- Pace (presentation pacing) row. -->
     <string name="settings_pace">Pace</string>
-    <string name="settings_pace_summary">How the stream trades latency for smoothness.</string>
+    <string name="settings_pace_summary_low_latency">Shows frames right away. Fastest response, but may stutter.</string>
+    <string name="settings_pace_summary_balanced">Shows frames right away, without asking the decoder to rush.</string>
+    <string name="settings_pace_summary_smooth">Matches frames to the screen\'s refresh (VSync-paced). Steadier motion, slightly more delay.</string>
+    <string name="settings_pace_summary_vrr">Lets the screen follow the stream\'s frame rate.</string>
     <string name="settings_pace_low_latency">Low latency</string>
     <string name="settings_pace_balanced">Balanced</string>
     <string name="settings_pace_smooth">Smooth</string>
