@@ -8,6 +8,8 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.util.Log
 import android.view.Display
 import android.view.Surface
@@ -92,13 +94,21 @@ data class DecoderStats(
     val hw: Boolean,
     val width: Int,
     val height: Int,
+    /// Frames RELEASED to the display system per second. Not what the viewer sees:
+    /// a frame released too late for its refresh is replaced or held (see [pacing]).
     val fps: Float,
+    /// What actually reached the screen; null until the platform reports a rendered
+    /// frame (some decoders never do).
+    val pacing: PacingStats?,
     val queueDepth: Int,
     val capacity: Int,
     val drops: Long,
     val decodeLagMs: Long,
     val pace: PaceMode,
 )
+
+/// An access unit plus the time since the one before it arrived.
+private class QueuedAu(val data: ByteArray, val gapNs: Long)
 
 /// MediaCodec HEVC decoder rendering to a Surface, with a selectable pacing
 /// policy. Access units are queued by the FrameSink and consumed on a thread.
@@ -162,7 +172,7 @@ class HevcDecoder(
         PaceMode.LOW_LATENCY, PaceMode.VRR, PaceMode.BALANCED -> 4
         PaceMode.SMOOTH -> 8
     }
-    private val queue = LinkedBlockingQueue<ByteArray>(capacity)
+    private val queue = LinkedBlockingQueue<QueuedAu>(capacity)
     @Volatile private var running = true
 
     // Trace counters (read by the debug-trace path). `dropsSinceLastTrace` is
@@ -214,6 +224,13 @@ class HevcDecoder(
     private var measCount = 0
     private var lastHintedFps = FPS.toFloat()
 
+    // Ground truth for the HUD: per-frame on-screen times from the platform's
+    // rendered-frame callback, delivered on their own thread so neither the decode
+    // loop nor the UI thread is disturbed.
+    private val pacing = FramePacing(caps.chosenRefresh)
+    private val renderedThread = HandlerThread("frame-rendered")
+    private var lastArrivalNs = 0L // feed() caller's thread only
+
     // The decode thread; held so [stop] can join it and guarantee the codec is
     // released before the next decoder is bound to the (shared) Surface.
     private var decodeThread: Thread? = null
@@ -236,6 +253,13 @@ class HevcDecoder(
             fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
         }
         codec.configure(fmt, surface, null, 0)
+        // Started only once configure() succeeded: it throws when the Surface is still
+        // being released (StreamHub retries), and would strand a running thread.
+        renderedThread.start()
+        codec.setOnFrameRenderedListener(
+            { _, ptsUs, shownNs -> pacing.onShown(ptsUs, shownNs) },
+            Handler(renderedThread.looper),
+        )
         codec.start()
         if (pace == PaceMode.VRR) hintSourceCadence()
         decodeThread = thread(name = "hevc-decode") { loop() }
@@ -330,11 +354,14 @@ class HevcDecoder(
     }
 
     fun feed(au: ByteArray) {
-        if (firstFeedNs == 0L) firstFeedNs = System.nanoTime()
+        val now = System.nanoTime()
+        if (firstFeedNs == 0L) firstFeedNs = now
+        val unit = QueuedAu(au, if (lastArrivalNs == 0L) 0L else now - lastArrivalNs)
+        lastArrivalNs = now
         // Drop the oldest unit if we fall behind.
-        if (!queue.offer(au)) {
+        if (!queue.offer(unit)) {
             queue.poll()
-            queue.offer(au)
+            queue.offer(unit)
             totalDrops.incrementAndGet()
             if (trace) dropsSinceLastTrace.incrementAndGet()
         }
@@ -363,8 +390,10 @@ class HevcDecoder(
         val info = MediaCodec.BufferInfo()
         try {
             while (running) {
-                val au = queue.poll(50, TimeUnit.MILLISECONDS)
-                if (au != null) {
+                val unit = queue.poll(50, TimeUnit.MILLISECONDS)
+                if (unit != null) {
+                    val au = unit.data
+                    pacing.onArrived(unit.gapNs)
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
                         val buf = codec.getInputBuffer(inIdx)!!
@@ -384,6 +413,7 @@ class HevcDecoder(
                     // Record the PTS of the frame about to be presented so the
                     // debug trace / HUD can compute wall-clock − last_presented_pts.
                     lastPresentedPtsUs.set(info.presentationTimeUs)
+                    pacing.onReleased(info.presentationTimeUs, System.nanoTime())
                     present(outIdx)
                     outIdx = codec.dequeueOutputBuffer(info, 0)
                 }
@@ -413,6 +443,7 @@ class HevcDecoder(
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
+            renderedThread.quitSafely()
             // One key=value line per decoder instance ending — pairs with the
             // 'video decoder started' line so the lifecycle is greppable. The
             // StreamHub call site decides whether to spin a fresh decoder up;
@@ -502,7 +533,7 @@ class HevcDecoder(
     /// Debug-only: emit a [DecoderStats] snapshot once per cadence window. No-op
     /// (one null check) when no sink is wired (release). Runs on the decode thread;
     /// the sink writes a thread-safe MutableStateFlow.
-    private fun emitStats(fps: Float) {
+    private fun emitStats(fps: Float, shown: PacingStats?) {
         val cb = onStats ?: return
         val lagMs = if (firstFeedNs == 0L) -1L else {
             val wallUs = (System.nanoTime() - firstFeedNs) / 1000
@@ -516,6 +547,7 @@ class HevcDecoder(
                 width = outW,
                 height = outH,
                 fps = fps,
+                pacing = shown,
                 queueDepth = queue.size,
                 capacity = capacity,
                 drops = totalDrops.get(),
@@ -525,8 +557,8 @@ class HevcDecoder(
         )
     }
 
-    /// Measure the actual present rate over ~1s windows; log it, and (VRR, on a
-    /// capable panel) re-hint the surface so it follows the true source cadence.
+    /// Measure the rate frames are released to the display over ~1s windows; log it,
+    /// and (VRR, on a capable panel) re-hint the surface so it follows the true source cadence.
     private fun measureCadence() {
         val now = System.nanoTime()
         if (measWindowStart == 0L) {
@@ -538,13 +570,14 @@ class HevcDecoder(
         val elapsed = now - measWindowStart
         if (elapsed >= 1_000_000_000L) {
             val fps = measCount * 1e9f / elapsed
-            Log.i(TAG, "measured present cadence: ${"%.1f".format(fps)} fps")
+            val shown = pacing.closeWindow(now)
+            Log.i(TAG, "frames released: ${"%.1f".format(fps)} fps; ${shown ?: "shown: not reported"}")
             if (pace == PaceMode.VRR && caps.rangeable && kotlin.math.abs(fps - lastHintedFps) > 3f) {
                 setSurfaceFrameRate(fps)
                 lastHintedFps = fps
                 Log.i(TAG, "VRR: re-hinted panel to measured ${"%.1f".format(fps)} fps")
             }
-            emitStats(fps)
+            emitStats(fps, shown)
             measWindowStart = now
             measCount = 0
         }

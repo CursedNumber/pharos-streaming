@@ -49,7 +49,9 @@ import kotlinx.coroutines.delay
  * What it shows today (slots for W3/W4/W8 fields land as those workstreams do):
  *  - build id + active host + connection status
  *  - codec (HEVC/AV1) · hw/SW · pace
- *  - actual output WxH @ measured fps
+ *  - actual output WxH + frames decoded per second
+ *  - frames actually shown per second, the longest a picture stayed up, and skips
+ *    over the last minute by cause (see [PacingStats])
  *  - decode queue depth / capacity, cumulative drops, decode-lag ms
  *  - thermal status + headroom (the W8b throttle signal)
  *  - per-pad gyro/accel sensor presence (the W9 confirmation)
@@ -97,7 +99,14 @@ fun DebugHud(modifier: Modifier = Modifier) {
             val codecShort = if (m.mime.endsWith("av01")) "AV1" else "HEVC"
             // "pace X" = the CLIENT pacing policy (PaceMode), not a panel mode — see panel line.
             HudLine("$codecShort ${if (m.hw) "hw" else "SW"} · pace ${m.pace}")
-            HudLine("${m.width}x${m.height} @ ${"%.1f".format(m.fps)}fps")
+            HudLine("${m.width}x${m.height} · decoded ${"%.1f".format(m.fps)}fps")
+            val p = m.pacing
+            if (p == null) {
+                HudLine("shown n/a", dim = true)
+            } else {
+                HudLine("shown ${"%.1f".format(p.shownFps)}fps · longest ${"%.0f".format(p.longestMs)}ms")
+                HudLine("skips ${p.skips}/${p.spanSec}s · late${p.late} dec${p.decode} sync${p.sync}")
+            }
             HudLine("q${m.queueDepth}/${m.capacity} drop${m.drops} lag${m.decodeLagMs}ms")
             HudLine(m.codecName, dim = true)
         }
