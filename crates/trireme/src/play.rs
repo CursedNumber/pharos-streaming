@@ -562,18 +562,23 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 /// Khronos-conformant but lacks `FULL_DRAW_INDEX_UINT32`, which makes wgpu panic
 /// when it requests a device, and Mali's open Vulkan (PanVK) is still young — so
 /// GLES (V3D / Panfrost) is the trodden path, and it's what `trireme-kms` drives
-/// by hand. Override with `TRIREME_WGPU_BACKEND=gl|vulkan|dx12`.
+/// by hand. Override with `TRIREME_WGPU_BACKEND=gl|vulkan|dx12|metal`.
 fn select_backends() -> wgpu::Backends {
     if let Some(v) = std::env::var_os("TRIREME_WGPU_BACKEND") {
         match v.to_string_lossy().to_ascii_lowercase().as_str() {
             "gl" | "gles" | "opengl" => return wgpu::Backends::GL,
             "vulkan" | "vk" => return wgpu::Backends::VULKAN,
             "dx12" | "d3d12" => return wgpu::Backends::DX12,
+            "metal" => return wgpu::Backends::METAL,
             other => tracing::warn!("ignoring unknown TRIREME_WGPU_BACKEND='{other}'"),
         }
     }
     if cfg!(target_os = "windows") {
         wgpu::Backends::DX12 | wgpu::Backends::VULKAN
+    } else if cfg!(target_os = "macos") {
+        // Must precede the aarch64 arm: Apple Silicon is aarch64 too, but macOS
+        // only has Metal.
+        wgpu::Backends::METAL
     } else if cfg!(target_arch = "aarch64") {
         wgpu::Backends::GL
     } else {
