@@ -19,6 +19,8 @@ on:
       - "vendor/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "LICENSE*"
+      - "NOTICE"
       - ".github/workflows/apple.yml"
   pull_request:
     paths: *paths
@@ -73,6 +75,7 @@ jobs:
         working-directory: client/iosApp
         run: |
           APP=build/Build/Products/Debug-iphonesimulator/Trireme.app
+          for f in LICENSE LICENSE-APPLE-EXCEPTION.md NOTICE; do test -f "$APP/$f"; done
           UDID="$(xcrun simctl list devices available -j |
             jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
           xcrun simctl boot "$UDID"
@@ -112,7 +115,7 @@ jobs:
       - name: package
         run: |
           mkdir -p dist/trireme-macos-arm64
-          cp target/release/trireme target/release/trireme-usbexport LICENSE README.md dist/trireme-macos-arm64/
+          cp target/release/trireme target/release/trireme-usbexport LICENSE LICENSE-APPLE-EXCEPTION.md NOTICE README.md dist/trireme-macos-arm64/
           tar -C dist -czf dist/trireme-macos-arm64.tar.gz trireme-macos-arm64
       - uses: actions/upload-artifact@v4
         with:

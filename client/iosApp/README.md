@@ -89,7 +89,9 @@ are marked for internal testers only. App Store Connect asks about encryption
 for each build; that is a legal declaration, so it is deliberately not
 pre-answered in `project.yml`.
 
-**Licence:** Pharos is GPL-3.0-or-later, and the App Store's terms are widely
-considered incompatible with it. A sole copyright holder can grant an exception;
-once others contribute, they have to agree too. Settle this before distributing
-through Apple. It does not affect building and running it yourself.
+**Licence:** GPLv3 alone conflicts with Apple's distribution terms, so the project
+grants an [Apple platforms exception](../../LICENSE-APPLE-EXCEPTION.md).
+Contributions must come with the same permission
+([CONTRIBUTING.md](../../CONTRIBUTING.md)). The licence files ship inside the app;
+an in-app screen showing them, the source link, and third-party notices is still
+to be built and is needed before a public release.

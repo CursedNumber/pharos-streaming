@@ -241,6 +241,11 @@ This program is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
+As an additional permission under section 7, the Apple apps may be combined with
+Apple's system software and distributed through the App Store and TestFlight; see
+the [Apple platforms exception](LICENSE-APPLE-EXCEPTION.md). Contributions are
+accepted under the same terms ([`CONTRIBUTING.md`](CONTRIBUTING.md)).
+
 Given freely, for everyone, and copyleft so it stays that way downstream.
 Bundled third-party material (the NVIDIA interface headers under `vendor/`, the
 Noto Sans Symbols fonts) carries its own licenses; see [`NOTICE`](NOTICE).

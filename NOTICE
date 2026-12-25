@@ -1,7 +1,8 @@
 Pharos: third-party notices
 ======================================
 
-This project is licensed under GPL-3.0-or-later (see LICENSE). It bundles or embeds
+This project is licensed under GPL-3.0-or-later (see LICENSE), with an additional
+permission for Apple platforms (see LICENSE-APPLE-EXCEPTION.md). It bundles or embeds
 the following third-party material, each under its own license:
 
 Brand artwork (lighthouse mark + idle screen)
@@ -24,5 +25,9 @@ Noto Sans Symbols fonts
 egui / eframe default fonts
   Bundled transitively by the `egui` crate for the desktop panel; licensed
   (MIT OR Apache-2.0) AND OFL-1.1 AND LicenseRef-UFL-1.0 by their upstreams.
+
+UniFFI (Rust core bindings for the Android and iOS apps)
+  Used unmodified from crates.io; Mozilla Public License 2.0. Source:
+  https://github.com/mozilla/uniffi-rs
 
 For the full dependency license set, run `cargo metadata` / `cargo tree`.
