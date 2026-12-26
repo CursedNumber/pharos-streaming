@@ -7,6 +7,7 @@
      Ticking "use by default" once writes a *persistent* USB-permission grant, so
      later reconnects auto-forward silently (no dialog). vendor-id/product-id are
      DECIMAL here. Add a line per controller you export.
+     TVs without that checkbox (Sony X90J): rig/usb-always-open.sh sets it over adb.
 
        1118:654   = 045e:028e  Flydigi Vader (XInput / Xbox 360 mode)
        1204:9234  = 04b4:2412  Flydigi Vader (Cypress bridge / NS composite mode)
