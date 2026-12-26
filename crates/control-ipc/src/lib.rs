@@ -937,6 +937,10 @@ pub struct ClientStatus {
     /// no floor (lowest rung). The adaptive range is `[res_floor_h, res_ceiling_h]`.
     #[serde(default)]
     pub res_floor_h: u32,
+    /// The client says it runs on an Android TV, so the panel can offer TV-only
+    /// setup (the USB prompt). Additive: false for older hosts and clients.
+    #[serde(default)]
+    pub android_tv: bool,
 }
 
 /// One virtual output (display tile) the compositor is driving.
@@ -1565,6 +1569,7 @@ mod tests {
                 coded_h: 1080,
                 res_ceiling_h: 0,
                 res_floor_h: 0,
+                android_tv: true,
             }],
             outputs: vec![OutputStatus {
                 name: "virtual-0".into(),

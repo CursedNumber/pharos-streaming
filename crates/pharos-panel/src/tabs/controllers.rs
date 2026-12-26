@@ -159,6 +159,9 @@ pub fn ui(ui: &mut egui::Ui, state: &mut PanelState) {
 
     ui.add_space(8.0);
 
+    // --- TV setup, only while an Android TV is connected ----------------------
+    tv_setup_card(ui);
+
     // --- controllers ---------------------------------------------------------
     theme::section(
         ui,
@@ -747,6 +750,110 @@ fn presets_card(ui: &mut egui::Ui, state: &mut PanelState) {
             ui.separator();
         }
     });
+}
+
+// ---------------------------------------------------------------------------
+// Android TV: stop the USB prompt
+// ---------------------------------------------------------------------------
+
+fn tv_setup_card(ui: &mut egui::Ui) {
+    use crate::tv_setup::{self as tv, Action, Failure, Phase};
+
+    let handle = crate::control::handle();
+    let phase = tv::phase();
+    let ip = handle
+        .status()
+        .filter(|_| handle.connected())
+        .and_then(|s| tv::connected_tv(&s));
+    // Sharing a controller can restart the stream; don't pull a running job's
+    // progress off the screen for that.
+    if ip.is_none() && !phase.busy() {
+        return;
+    }
+
+    crate::widgets::card(ui, "tv_setup", |ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "{}  {}",
+                ph::TELEVISION_SIMPLE,
+                tr("controllers.tv.title")
+            ))
+            .strong(),
+        );
+        ui.label(tr("controllers.tv.body"));
+        ui.add_space(6.0);
+
+        if phase.busy() {
+            let text = match phase {
+                Phase::Installing => tr("controllers.tv.installing"),
+                Phase::WaitingForAllow => tr("controllers.tv.waiting"),
+                Phase::Applying => tr("controllers.tv.applying"),
+                _ => tr("controllers.tv.connecting"),
+            };
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(text);
+            });
+            return;
+        }
+
+        if tv::adb_available() {
+            ui.horizontal(|ui| {
+                if let Some(ip) = ip {
+                    if ui
+                        .button(tr("controllers.tv.set_btn"))
+                        .describe(tr("controllers.tv.set_desc"))
+                        .clicked()
+                    {
+                        tv::run(ui.ctx(), ip, Action::Set);
+                    }
+                    if ui
+                        .button(tr("controllers.tv.clear_btn"))
+                        .describe(tr("controllers.tv.clear_desc"))
+                        .clicked()
+                    {
+                        tv::run(ui.ctx(), ip, Action::Clear);
+                    }
+                }
+            });
+        } else if let Some(plan) = tv::install_plan() {
+            ui.label(tr("controllers.tv.needs_adb"));
+            ui.label(egui::RichText::new(plan.command_line()).monospace().small());
+            if ui
+                .button(tr("controllers.tv.install_btn"))
+                .describe(tr("controllers.tv.install_desc"))
+                .clicked()
+            {
+                tv::install_adb(ui.ctx());
+            }
+        } else {
+            ui.label(tr("controllers.tv.needs_adb_manual"));
+            ui.hyperlink(tv::ADB_DOWNLOAD_PAGE);
+        }
+
+        let (color, text) = match phase {
+            Phase::Set(names) => (
+                theme::validated(),
+                format!("{} {}", tr("controllers.tv.done"), names.join(", ")),
+            ),
+            Phase::Cleared => (theme::validated(), tr("controllers.tv.cleared")),
+            Phase::Failed(f) => {
+                let with = |key: &str, why: String| format!("{} {why}", tr(key));
+                let text = match f {
+                    Failure::Unreachable => tr("controllers.tv.err_unreachable"),
+                    Failure::NotAllowed => tr("controllers.tv.err_not_allowed"),
+                    Failure::NoController => tr("controllers.tv.err_no_controller"),
+                    Failure::Install(why) => with("controllers.tv.err_install", why),
+                    Failure::Other(why) => with("controllers.tv.err_other", why),
+                };
+                (theme::warn(), text)
+            }
+            _ => return,
+        };
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(text).color(color));
+    });
+    ui.add_space(10.0);
 }
 
 // ---------------------------------------------------------------------------

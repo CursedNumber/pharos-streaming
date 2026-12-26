@@ -426,6 +426,7 @@ fn build_status(
     coded: (u32, u32),
     hdr_active: Option<String>,
     gpu_health: control_ipc::GpuHealth,
+    android_tv: bool,
 ) -> control_ipc::HostStatus {
     let clients = if connected {
         vec![control_ipc::ClientStatus {
@@ -444,6 +445,7 @@ fn build_status(
             coded_h: coded.1,
             res_ceiling_h: 0,
             res_floor_h: 0,
+            android_tv,
         }]
     } else {
         Vec::new()
@@ -792,6 +794,7 @@ fn run_stream(
         unpack_wh(coded.load(Ordering::Relaxed)),
         None,
         control_ipc::GpuHealth::Healthy,
+        streamer.client_is_android_tv(),
     )));
     {
         // Refresh the published status ~4 Hz from the live streamer + frame
@@ -820,6 +823,7 @@ fn run_stream(
                     unpack_wh(coded_r.load(Ordering::Relaxed)),
                     hdr_r.lock().ok().and_then(|g| g.clone()),
                     health_r.lock().map(|g| g.clone()).unwrap_or_default(),
+                    streamer_r.client_is_android_tv(),
                 );
                 if let Ok(mut g) = status_r.lock() {
                     // Preserve the pairing field: the PairingManager is its sole
@@ -2297,6 +2301,7 @@ mod tests {
             (3840, 2160),
             Some("HEVC Main10 BT.2020/PQ".into()),
             control_ipc::GpuHealth::Healthy,
+            false,
         );
         assert_eq!(s.hostname, "winrig");
         assert!(s.streaming);
@@ -2333,6 +2338,7 @@ mod tests {
             (0, 0),
             None,
             control_ipc::GpuHealth::Healthy,
+            false,
         );
         assert!(!s.read_only, "pairing works, so not status-only");
         assert!(s.caps.pairing && s.caps.peers && s.caps.launch_app);
@@ -2369,6 +2375,7 @@ mod tests {
             (0, 0),
             None,
             control_ipc::GpuHealth::Healthy,
+            false,
         );
         assert!(!s.streaming);
         assert!(s.hdr_active.is_none());
@@ -2395,6 +2402,7 @@ mod tests {
                 reason: "device removed".into(),
                 last_xid: None,
             },
+            false,
         );
         match s.gpu_health {
             control_ipc::GpuHealth::Faulted { reason, last_xid } => {

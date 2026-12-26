@@ -217,6 +217,8 @@ pub struct GamepadInput {
     /// connectivity API; the QUIC loop reports it in each v2 QoS tick so the
     /// host can bound its bandwidth-probe ceiling.
     transport_hint: std::sync::Arc<std::sync::atomic::AtomicU8>,
+    /// What this device is (core_proto PLATFORM_*), re-sent on each QoS tick.
+    platform: std::sync::Arc<std::sync::atomic::AtomicU8>,
 }
 
 #[uniffi::export]
@@ -431,6 +433,15 @@ impl GamepadInput {
     pub fn set_transport_hint(&self, transport: u8) {
         self.transport_hint
             .store(transport, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tell the host this device is an Android TV, so the Pharos panel can offer
+    /// TV-only setup. Call once when the session starts.
+    pub fn set_android_tv(&self) {
+        self.platform.store(
+            core_proto::latency::PLATFORM_ANDROID_TV,
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 }
 
@@ -654,6 +665,8 @@ pub fn start_video_stream(
     // Client link-transport hint (issue #40): set_transport_hint() stores it here.
     let transport_hint = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
     let transport_hint_thread = transport_hint.clone();
+    let platform = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let platform_thread = platform.clone();
     std::thread::spawn(move || {
         // LAN first, then any fallbacks (e.g. a WAN/DDNS address). IDNA-aware so
         // Unicode domains like `bücher.example` resolve; unresolvable candidates drop.
@@ -769,6 +782,7 @@ pub fn start_video_stream(
             Some(bitrate_pref_thread),
             Some(fps_pref_thread),
             Some(transport_hint_thread),
+            Some(platform_thread),
             on_clipboard,
             Some(clipboard_rx),
         );
@@ -784,6 +798,7 @@ pub fn start_video_stream(
         bitrate_pref,
         fps_pref,
         transport_hint,
+        platform,
     })
 }
 

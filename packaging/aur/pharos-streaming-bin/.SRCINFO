@@ -29,6 +29,7 @@ pkgname = pharos-bin
 	optdepends = gamescope: Steam Big Picture session
 	optdepends = steam: Steam Big Picture session
 	optdepends = mpv: media-player app
+	optdepends = android-tools: set up Android TVs from the panel (no USB prompt)
 	optdepends = ffmpeg: software VVC encode
 	provides = pharos
 	conflicts = pharos

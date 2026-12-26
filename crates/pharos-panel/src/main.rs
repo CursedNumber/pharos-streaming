@@ -29,6 +29,7 @@ mod i18n;
 mod model;
 mod tabs;
 mod theme;
+mod tv_setup;
 mod widgets;
 
 fn main() -> anyhow::Result<()> {

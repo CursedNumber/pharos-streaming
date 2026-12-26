@@ -757,6 +757,9 @@ pub struct QuicStreamer {
     /// the compositor reads it via [`Self::client_fps_pref`] as the encode-pace
     /// ceiling + adaptation floor. Cleared on disconnect.
     client_fps_pref: Arc<std::sync::atomic::AtomicU64>,
+    /// What kind of device the connected client runs on (`core_proto`
+    /// `PLATFORM_*`). Set from `DG_CLIENT_PLATFORM`, cleared on disconnect.
+    client_platform: Arc<std::sync::atomic::AtomicU8>,
     /// Connect-time bandwidth-probe state (issue #40): request/result
     /// generations, the client's transport hint, and the measured goodput.
     /// See [`ProbeShared`]; driven by [`Self::start_probe`] / [`Self::probe_result`].
@@ -980,6 +983,8 @@ impl QuicStreamer {
         // Client's requested framerate range (Phase 3), packed (min_fps<<32)|max_fps.
         let client_fps_pref = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let client_fps_pref_thread = client_fps_pref.clone();
+        let client_platform = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let client_platform_thread = client_platform.clone();
         let geom = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let geom_thread = geom.clone();
         // Colorimetry starts UNDETERMINED (0); set_hdr moves it to 1/2 at the first
@@ -1036,6 +1041,7 @@ impl QuicStreamer {
                     client_res_pref_thread,
                     client_bitrate_pref_thread,
                     client_fps_pref_thread,
+                    client_platform_thread,
                     identity,
                     input_tx,
                     latency_tx,
@@ -1079,6 +1085,7 @@ impl QuicStreamer {
             client_res_pref,
             client_bitrate_pref,
             client_fps_pref,
+            client_platform,
             input_rx: std::sync::Mutex::new(Some(input_rx)),
             latency_rx: std::sync::Mutex::new(Some(latency_rx)),
             qos_rx: std::sync::Mutex::new(Some(qos_rx)),
@@ -1395,6 +1402,12 @@ impl QuicStreamer {
     pub fn client_panel_res(&self) -> (u32, u32) {
         let v = self.client_panel.load(Ordering::Acquire);
         ((v >> 32) as u32, v as u32)
+    }
+
+    /// Whether the connected client said it runs on an Android TV. False for
+    /// older clients, other devices, mirror mode, and when idle.
+    pub fn client_is_android_tv(&self) -> bool {
+        self.client_platform.load(Ordering::Relaxed) == core_proto::latency::PLATFORM_ANDROID_TV
     }
 
     /// The connected client's requested resolution range (Phase 2) as
@@ -1855,6 +1868,10 @@ const DG_CURSOR_MODE: u8 = 0x0e;
 // dispatch, and older clients ignore the unknown tag entirely (they just also
 // don't report recv_kbps, so a host never probes them — see ClientQosV2).
 const DG_PROBE_PAD: u8 = 0x0f;
+// Client→host, additive: what the client runs on, 1 byte (`core_proto` PLATFORM_*).
+// The panel uses it to offer device-specific setup. Re-sent on every QoS tick, so a
+// lost one self-heals; older hosts ignore the unknown tag.
+const DG_CLIENT_PLATFORM: u8 = 0x10;
 
 /// Per-connection state for the connect-time bandwidth probe (issue #40),
 /// shared between the compositor-facing [`QuicStreamer`] API, the per-connection
@@ -2825,6 +2842,7 @@ async fn serve_stream(
     client_res_pref: Arc<std::sync::atomic::AtomicU64>,
     client_bitrate_pref: Arc<std::sync::atomic::AtomicU64>,
     client_fps_pref: Arc<std::sync::atomic::AtomicU64>,
+    client_platform: Arc<std::sync::atomic::AtomicU8>,
     identity: Arc<core_crypto::Identity>,
     input_tx: mpsc::UnboundedSender<core_proto::InputEvent>,
     latency_tx: mpsc::UnboundedSender<core_proto::WireLatencyReport>,
@@ -3273,6 +3291,7 @@ async fn serve_stream(
         let client_res_pref_dg = client_res_pref.clone();
         let client_bitrate_pref_dg = client_bitrate_pref.clone();
         let client_fps_pref_dg = client_fps_pref.clone();
+        let client_platform_dg = client_platform.clone();
         let probe_dg = probe.clone();
         tokio::spawn(async move {
             loop {
@@ -3376,6 +3395,11 @@ async fn serve_stream(
                                 client_fps_pref_dg.store(packed, Ordering::Relaxed);
                             }
                             Err(e) => tracing::debug!("decode client fps pref: {e}"),
+                        }
+                    }
+                    Some(DG_CLIENT_PLATFORM) => {
+                        if let Some(&p) = dg.get(1) {
+                            client_platform_dg.store(p, Ordering::Relaxed);
                         }
                     }
                     _ => {}
@@ -3852,6 +3876,7 @@ async fn serve_stream(
         client_bitrate_pref.store(0, Ordering::Release);
         // And the framerate preference, so the next client starts at Auto/panel.
         client_fps_pref.store(0, Ordering::Release);
+        client_platform.store(0, Ordering::Release);
         probe.reset();
         match end_reason {
             LoopEnd::CompositorClosed => {
@@ -4099,6 +4124,9 @@ pub fn run_video_client_with_input<F: FnMut(Vec<u8>)>(
     // Live (an Android network callback may flip WiFi↔Ethernet mid-session);
     // `None` = always TRANSPORT_UNKNOWN.
     transport_hint: Option<Arc<std::sync::atomic::AtomicU8>>,
+    // What this client runs on (core_proto PLATFORM_*), re-sent on each QoS tick as
+    // `DG_CLIENT_PLATFORM`. `None` = never send.
+    platform: Option<Arc<std::sync::atomic::AtomicU8>>,
     // Host→client clipboard: invoked with the text a host app just copied so the
     // client mirrors it into its OS clipboard (empty string = the host cleared its
     // clipboard). `None` = the client doesn't sync host→client.
@@ -4731,6 +4759,12 @@ pub fn run_video_client_with_input<F: FnMut(Vec<u8>)>(
                         };
                         if let Ok(b) = core_proto::latency::encode_client_qos_v2(&qos) {
                             let _ = conn.send_datagram(tagged_datagram(DG_CLIENT_QOS, &b));
+                        }
+                        if let Some(p) = &platform {
+                            let _ = conn.send_datagram(tagged_datagram(
+                                DG_CLIENT_PLATFORM,
+                                &[p.load(Ordering::Relaxed)],
+                            ));
                         }
                         // Phase 2: re-send the client's resolution range each tick
                         // (continuous, like QoS — a lost one self-heals; the host
@@ -6692,6 +6726,7 @@ mod tests {
                     None,
                     None,
                     None, // transport_hint
+                    None, // platform
                     None, // on_clipboard
                     None, // clipboard_rx
                 );
@@ -6785,6 +6820,7 @@ mod tests {
                 None,
                 None,
                 None, // transport_hint
+                None, // platform
                 None, // on_clipboard
                 None, // clipboard_rx
             );
@@ -6902,6 +6938,7 @@ mod tests {
                 None,
                 None,
                 None, // transport_hint
+                None, // platform
                 on_clipboard,
                 Some(clip_rx),
             );
@@ -7034,6 +7071,7 @@ mod tests {
                 None,
                 None,
                 None, // transport_hint
+                None, // platform
                 None, // on_clipboard: intentionally none
                 Some(clip_rx),
             );
@@ -7211,6 +7249,7 @@ mod tests {
                     None,  // bitrate_pref
                     None,  // fps_pref
                     None,  // transport_hint
+                    None,  // platform
                     None,  // on_clipboard
                     None,  // clipboard_rx
                 );

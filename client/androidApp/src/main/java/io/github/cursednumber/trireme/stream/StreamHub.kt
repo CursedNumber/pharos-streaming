@@ -6,6 +6,7 @@ package io.github.cursednumber.trireme.stream
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -1048,6 +1049,10 @@ object StreamHub {
         // speed, but the transport is reliable. Re-pushed live by the network
         // callback registered in init() when connectivity changes.
         runCatching { gp.setTransportHint(currentTransportHint()) }
+        // TVs only: lets the Pharos panel offer to skip the USB prompt.
+        if (appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            runCatching { gp.setAndroidTv() }
+        }
         // And the framerate range (Phase 3). No-op at the default (0, 0).
         if (fpsMin != 0 || fpsMax != 0) {
             runCatching { gp.setFpsPref(fpsMin.toUInt(), fpsMax.toUInt()) }

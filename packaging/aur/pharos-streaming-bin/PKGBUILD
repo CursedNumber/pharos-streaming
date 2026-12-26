@@ -33,6 +33,7 @@ package_pharos-bin() {
     'gamescope: Steam Big Picture session'
     'steam: Steam Big Picture session'
     'mpv: media-player app'
+    'android-tools: set up Android TVs from the panel (no USB prompt)'
     'ffmpeg: software VVC encode'
   )
   provides=(pharos)

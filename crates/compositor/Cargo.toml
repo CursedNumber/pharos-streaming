@@ -130,8 +130,9 @@ depends = "libc6 (>= 2.35), libgcc-s1, libdrm2, libegl1, libexpat1, libgbm1, lib
 # portal enables desktop-mirror mode, and pw-link (pipewire-bin) its sound.
 recommends = "libgles2, libvulkan1, libwayland-client0, xwayland, xdg-desktop-portal, pipewire-bin"
 # Per-feature extras: gamescope for the Steam Big Picture session, mpv for the
-# media-player app, ffmpeg for the software VVC encode path.
-suggests = "gamescope, mpv, ffmpeg"
+# media-player app, ffmpeg for the software VVC encode path, adb for the panel's
+# Android TV setup button.
+suggests = "gamescope, mpv, ffmpeg, adb"
 assets = [
     ["target/release/pharos-compositor", "usr/bin/", "755"],
     ["target/release/pharos-panel", "usr/bin/", "755"],

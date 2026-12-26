@@ -533,3 +533,88 @@ nb = "føls"
 ["controllers.summary.accel"]
 en = "accel"
 nb = "aksel"
+
+# --- Android TV: stop the USB prompt (tv_setup.rs) -------------------------
+["controllers.tv.title"]
+en = "Stop the TV asking every time you plug in a controller"
+nb = "Slutt å la TV-en spørre hver gang du kobler til en kontroller"
+
+["controllers.tv.body"]
+en = "Your TV shows an OK prompt whenever a shared controller is plugged in or wakes up. This saves the answer for the controllers plugged into it now. Do this between games: the TV may show a prompt of its own."
+nb = "TV-en viser en OK-melding hver gang en delt kontroller kobles til eller våkner. Dette lagrer svaret for kontrollerne som er koblet til nå. Gjør det mellom spill: TV-en kan vise en egen melding."
+
+["controllers.tv.set_btn"]
+en = "Stop asking"
+nb = "Slutt å spørre"
+
+["controllers.tv.set_desc"]
+en = "Lets Trireme open the controllers plugged into the TV without asking. A controller with several modes may need this once per mode."
+nb = "Lar Trireme åpne kontrollerne som er koblet til TV-en uten å spørre. En kontroller med flere moduser kan trenge dette én gang per modus."
+
+["controllers.tv.clear_btn"]
+en = "Ask again"
+nb = "Spør igjen"
+
+["controllers.tv.clear_desc"]
+en = "Undoes it for every controller on this TV."
+nb = "Angrer det for alle kontrollere på denne TV-en."
+
+["controllers.tv.needs_adb"]
+en = "This needs adb, Google's small tool for talking to Android devices. Pharos can install it with:"
+nb = "Dette krever adb, Googles lille verktøy for å snakke med Android-enheter. Pharos kan installere det med:"
+
+["controllers.tv.install_btn"]
+en = "Install adb"
+nb = "Installer adb"
+
+["controllers.tv.install_desc"]
+en = "Runs the command shown above. Your system asks for permission first."
+nb = "Kjører kommandoen over. Systemet ditt ber om tillatelse først."
+
+["controllers.tv.needs_adb_manual"]
+en = "This needs adb, Google's small tool for talking to Android devices. Install it from here, then come back:"
+nb = "Dette krever adb, Googles lille verktøy for å snakke med Android-enheter. Installer det herfra, og kom tilbake:"
+
+["controllers.tv.installing"]
+en = "Installing adb…"
+nb = "Installerer adb …"
+
+["controllers.tv.connecting"]
+en = "Connecting to the TV…"
+nb = "Kobler til TV-en …"
+
+["controllers.tv.waiting"]
+en = "Look at the TV: choose Allow to let this computer in."
+nb = "Se på TV-en: velg Tillat for å slippe inn denne datamaskinen."
+
+["controllers.tv.applying"]
+en = "Saving the choice on the TV…"
+nb = "Lagrer valget på TV-en …"
+
+["controllers.tv.done"]
+en = "Done. You can turn USB debugging off on the TV again. No more prompts for:"
+nb = "Ferdig. Du kan slå av USB-feilsøking på TV-en igjen. Ingen flere spørsmål for:"
+
+["controllers.tv.cleared"]
+en = "Done. The TV will ask again."
+nb = "Ferdig. TV-en spør igjen."
+
+["controllers.tv.err_unreachable"]
+en = "The TV didn't answer. On the TV, open Settings > System > About and press the Android TV OS build line seven times. Then turn on USB debugging under Settings > System > Developer options, and try again. Names vary a little between TVs."
+nb = "TV-en svarte ikke. På TV-en: åpne Innstillinger > System > Om, og trykk sju ganger på linjen for Android TV OS-versjon (build). Slå deretter på USB-feilsøking under Innstillinger > System > Utvikleralternativer, og prøv igjen. Navnene varierer litt mellom TV-er."
+
+["controllers.tv.err_not_allowed"]
+en = "Nobody chose Allow on the TV in time. Try again and watch the TV."
+nb = "Ingen valgte Tillat på TV-en i tide. Prøv igjen og følg med på TV-en."
+
+["controllers.tv.err_no_controller"]
+en = "No controller that Trireme knows is plugged into the TV. Plug one in or wake it up, then try again."
+nb = "Ingen kontroller som Trireme kjenner er koblet til TV-en. Koble til eller vekk en, og prøv igjen."
+
+["controllers.tv.err_install"]
+en = "Installing adb didn't work."
+nb = "Installasjonen av adb fungerte ikke."
+
+["controllers.tv.err_other"]
+en = "That didn't work. The TV said:"
+nb = "Det fungerte ikke. TV-en svarte:"

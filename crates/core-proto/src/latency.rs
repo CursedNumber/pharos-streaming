@@ -129,6 +129,11 @@ pub const TRANSPORT_UNKNOWN: u8 = 0;
 pub const TRANSPORT_ETHERNET: u8 = 1;
 pub const TRANSPORT_WIFI: u8 = 2;
 
+/// What a client runs on, sent as one byte so the host can offer setup that only
+/// makes sense for that kind of device.
+pub const PLATFORM_UNKNOWN: u8 = 0;
+pub const PLATFORM_ANDROID_TV: u8 = 1;
+
 /// v2 of [`ClientQos`] (issue #40): same leading fields, plus the client's
 /// measured **delivered goodput** and its link-transport hint. Postcard encodes
 /// v1 as an exact prefix of v2, so the host tries v2 first and falls back to v1

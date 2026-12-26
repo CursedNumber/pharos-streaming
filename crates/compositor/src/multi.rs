@@ -5980,6 +5980,8 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                                         coded_h: p.coded_h,
                                         res_ceiling_h: p.res_ceiling_h,
                                         res_floor_h: p.res_floor_h,
+                                        // Mirror mode doesn't read this from clients.
+                                        android_tv: false,
                                     });
                                 }
                             }
@@ -6006,6 +6008,10 @@ pub fn run_capture_zc_multi(cfg: &MultiCfg, inject_keys: &[u32]) -> Result<()> {
                                 coded_h: p.coded_h,
                                 res_ceiling_h: p.res_ceiling_h,
                                 res_floor_h: p.res_floor_h,
+                                android_tv: p
+                                    .streamer
+                                    .as_ref()
+                                    .is_some_and(|s| s.client_is_android_tv()),
                             });
                         }
                     }
