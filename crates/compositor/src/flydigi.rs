@@ -18,6 +18,13 @@
 //! Station sends (every other setting left unchanged); see the
 //! flydigi-vader-pro-5-ctl project's `docs/protocol-settings.md`.
 //!
+//! While acquired, the pad's Xbox interface goes quiet, but a momentary lapse
+//! (several programs may be claiming the pad) lets a few reports through before
+//! it freezes again, sticks held. A game that follows the most recently used
+//! gamepad then switches to that frozen copy, and its camera spins. So we also
+//! grab the xpad evdev node for as long as the vendor interface is streaming:
+//! nobody else sees its events.
+//!
 //! Only active while `config.toml [dsu] enabled` is on: with the DSU server
 //! off nothing is opened or acquired, and switching it off releases the
 //! controller so it goes back to its own mapping.
@@ -42,6 +49,9 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 /// No input report for this long ⇒ release + re-acquire (SDL's recovery).
 const REACQUIRE_AFTER: Duration = Duration::from_secs(1);
 const REACQUIRE_EVERY: Duration = Duration::from_secs(2);
+/// No input report for this long ⇒ give the Xbox interface back: acquiring isn't
+/// working, so that may be the only way left to use the pad.
+const UNGRAB_AFTER: Duration = Duration::from_secs(5);
 const RESCAN: Duration = Duration::from_secs(2);
 const STANDARD_GRAVITY: f32 = 9.806_65;
 
@@ -140,6 +150,56 @@ fn find_vendor_interface() -> Option<(PathBuf, u16)> {
     None
 }
 
+/// The evdev nodes of the controller's Xbox interface: the ones the kernel hangs
+/// directly under a USB interface (xpad), as opposed to under a HID device.
+/// `hid_dev` is the sysfs directory of the vendor interface's HID device.
+fn xbox_event_nodes(hid_dev: &Path) -> Vec<PathBuf> {
+    let children = |p: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(p).into_iter().flatten().flatten();
+        entries.map(|e| e.path()).collect()
+    };
+    let named = |p: &PathBuf, prefix: &str| {
+        let name = p.file_name().and_then(|n| n.to_str());
+        name.is_some_and(|n| n.starts_with(prefix))
+    };
+    // …/5-1 (USB device) / 5-1:1.1 (interface) / 0003:37D7:2401.0009 (HID device)
+    let Ok(hid_dev) = hid_dev.canonicalize() else {
+        return Vec::new();
+    };
+    let Some(usb_dev) = hid_dev.parent().and_then(Path::parent) else {
+        return Vec::new();
+    };
+    children(usb_dev)
+        .iter()
+        .flat_map(|interface| children(&interface.join("input")))
+        .filter(|input| named(input, "input"))
+        .flat_map(|input| children(&input))
+        .filter(|event| named(event, "event"))
+        .filter_map(|event| Some(Path::new("/dev/input").join(event.file_name()?)))
+        .collect()
+}
+
+/// Take the Xbox interface of the controller behind `hidraw` for ourselves.
+/// Dropping the returned devices gives it back.
+fn grab_xbox(hidraw: &Path) -> Vec<evdev::Device> {
+    let Some(name) = hidraw.file_name() else {
+        return Vec::new();
+    };
+    let hid_dev = Path::new("/sys/class/hidraw").join(name).join("device");
+    let mut grabbed = Vec::new();
+    for node in xbox_event_nodes(&hid_dev) {
+        let result = evdev::Device::open(&node).and_then(|mut d| d.grab().map(|()| d));
+        match result {
+            Ok(d) => {
+                tracing::info!("flydigi: hiding the unused Xbox pad {}", node.display());
+                grabbed.push(d);
+            }
+            Err(e) => tracing::warn!("flydigi: can't hide {}: {e}", node.display()),
+        }
+    }
+    grabbed
+}
+
 /// A command frame: magic, command, length (= 2 + payload), payload, and the
 /// 8-bit additive checksum over command..payload (Space Station's `Crc`).
 fn frame(cmd: u8, payload: &[u8]) -> Vec<u8> {
@@ -169,6 +229,8 @@ fn run_device(mut dev: File, path: &Path, product: u16, tx: &SyncSender<Msg>) {
     use std::os::fd::AsRawFd;
     let fd = dev.as_raw_fd();
     let mut announced = false;
+    // `Some` while the Xbox interface is ours (see the module docs).
+    let mut xbox: Option<Vec<evdev::Device>> = None;
     let mut allow_sent = false;
     let mut next_heartbeat = Instant::now();
     let mut last_input = Instant::now();
@@ -195,6 +257,10 @@ fn run_device(mut dev: File, path: &Path, product: u16, tx: &SyncSender<Msg>) {
             let _ = send(&mut dev, &acquire_frame(false));
             let _ = send(&mut dev, &acquire_frame(true));
             next_reacquire = now + REACQUIRE_EVERY;
+        }
+        if xbox.is_some() && now >= last_input + UNGRAB_AFTER {
+            tracing::warn!("flydigi: no input reports; giving the Xbox pad back");
+            xbox = None;
         }
 
         let mut pfd = libc::pollfd {
@@ -243,6 +309,9 @@ fn run_device(mut dev: File, path: &Path, product: u16, tx: &SyncSender<Msg>) {
             }
             INPUT_REPORT => {
                 last_input = Instant::now();
+                if xbox.is_none() {
+                    xbox = Some(grab_xbox(path));
+                }
                 if !announced {
                     tracing::info!("flydigi: gyro streaming from {}", path.display());
                     let connected = Msg::Connected {
@@ -299,6 +368,26 @@ mod tests {
             frame(CMD_SET_STATUS, &[0xFF, 0xFF, 0xFF, 0xFF, 0x01]),
             [0x5A, 0xA5, 0x11, 0x07, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x15]
         );
+    }
+
+    /// Only the xpad node is hidden, not the pad's HID mouse.
+    #[test]
+    fn finds_only_the_xbox_event_node() {
+        let root = std::env::temp_dir().join(format!("pharos-flydigi-{}", std::process::id()));
+        let usb = root.join("5-1");
+        let vendor = usb.join("5-1:1.1/0003:37D7:2401.0009");
+        for dir in [
+            vendor.clone(),
+            usb.join("5-1:1.0/input/input23/event20"),
+            usb.join("5-1:1.0/input/input23/js0"),
+            usb.join("5-1:1.2/0003:37D7:2401.000A/input/input24/event21"),
+            root.join("5-2/5-2:1.0/input/input9/event9"),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let nodes = xbox_event_nodes(&vendor);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(nodes, [PathBuf::from("/dev/input/event20")]);
     }
 
     /// A Vader lying flat (a real capture: accel ≈ +4096 at bytes 27..28, SDL's
