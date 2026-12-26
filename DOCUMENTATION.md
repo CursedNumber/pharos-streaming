@@ -373,7 +373,7 @@ tracing `EnvFilter`) is honored by every binary.
 | `TRIREME_AV1_FORMAT` | `obu` | AV1 ffmpeg input format (`obu`/`av1`) |
 | `TRIREME_HDR` | unset (SDR) | insert an HDR10→SDR tonemap filter (set only for HDR streams) |
 | `TRIREME_FFMPEG_DEBUG` | unset | verbose client ffmpeg decode logs |
-| `TRIREME_WGPU_BACKEND` | platform | `gl` / `vulkan` / `dx12` render backend |
+| `TRIREME_WGPU_BACKEND` | platform | `gl` / `vulkan` / `dx12` / `metal` render backend |
 | `TRIREME_CONFIG` / `TRIREME_CONFIG_DIR` | see probe order | sources.toml path / config dir |
 | `TRIREME_PRESENT_IDENTITY` | unset | present identity so an enforcing host authorizes the `decode` probe |
 | `TRIREME_RES_TARGET` / `_FLOOR` | 0 | one-shot resolution preference (coded height px) |

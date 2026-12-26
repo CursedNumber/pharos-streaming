@@ -1,40 +1,97 @@
-# Trireme — iOS baseline
+# Trireme on Apple platforms
 
-iOS shell for Trireme, driven by the **same Rust core** as Android via UniFFI's
-Swift bindings. This is a *baseline* so iPhone support isn't an afterthought —
-the architecture (Rust core → generated bindings → thin native UI) is identical
-to Android, just Swift instead of Kotlin.
+Start here if you have a Mac and want to help. There are two separate clients:
 
-> ⚠️ **Builds on macOS only.** iOS cross-compilation needs Xcode's iOS SDK +
-> linker, which don't exist on the Linux box this was scaffolded on. The Swift
-> bindings (`client/shared/generated/swift/`) and the `.a`/XCFramework are build
-> outputs produced by `build-rust-ios.sh` on a Mac (git-ignored, like the Android
-> jniLibs) — only the hand-written sources and this script are committed.
+| | Code | State |
+|---|---|---|
+| **iPhone / iPad** | this directory (SwiftUI) + the shared Rust core via UniFFI | Add, edit, and pair hosts. **No video, audio, or input yet.** |
+| **Mac** | [`crates/trireme`](../../crates/trireme) (the Rust desktop client) | Compiled by CI. Metal rendering and VideoToolbox decode are selected, but **never run on a real Mac**. No audio. |
 
-## How it fits the plan
+CI (`.github/workflows/apple.yml`) builds both, launches the iOS app in a
+simulator, and keeps the results as downloadable artifacts.
 
-At **M1** a Kotlin Multiplatform `:shared` module unifies the app-level logic
-(pairing, session orchestration) across Android + iOS + desktop. Until then, each
-platform consumes the Rust core's generated bindings directly — Android via the
-Kotlin bindings, iOS via these Swift ones. The Rust core is the single source of
-truth either way.
+## Build the iOS app
 
-## Build (on macOS)
+You need Xcode 26 or later, [rustup](https://rustup.rs), and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+From the repo root:
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-./client/iosApp/build-rust-ios.sh      # -> CoreFFI.xcframework + Swift bindings
+client/iosApp/build-rust-ios.sh
+cd client/iosApp
+xcodegen generate
+open Trireme.xcodeproj
 ```
 
-Then, in Xcode:
+Pick a simulator and press Run. For a real device, choose your own team under
+*Signing & Capabilities*; if Apple says the bundle ID is taken, change it
+locally to one of your own. A free Apple account is enough for this.
 
-1. New iOS App (SwiftUI), product name **Trireme**, bundle id `io.github.cursednumber.trireme`.
-2. Add the sources in `Sources/Trireme/` (`TriremeApp.swift`, `ContentView.swift`).
-3. Add `client/shared/generated/swift/core_ffi.swift` to the target.
-4. Drag `CoreFFI.xcframework` into *Frameworks, Libraries, and Embedded Content*.
-5. Fullscreen: SwiftUI is fullscreen by default. Orientation: set supported
-   orientations in the target's *Deployment Info* (landscape-first for streaming),
-   the iOS analogue of the Android `screenOrientation`/`configChanges` handling.
+- `project.yml` is the project. `Trireme.xcodeproj` and `Info.plist` are
+  generated and git-ignored, so make settings changes in `project.yml`.
+- Rerun `build-rust-ios.sh` after any change to `crates/`. A new library with
+  old bindings crashes with a "checksum mismatch".
+- Rerun `xcodegen generate` after adding or removing a Swift file.
 
-Running shows the core agent, version, protocol version, and greeting — the same
-round-trip proven on Android, now on iOS.
+## Build the Mac client
+
+```sh
+brew install libusb ffmpeg
+cargo run --release -p trireme
+```
+
+`ffmpeg` is needed at runtime because it does the decoding. macOS may ask for
+local network access for the terminal you launch from. To force a path while
+debugging: `TRIREME_DECODER=software` or `TRIREME_DECODER=videotoolbox`.
+
+You need a [Pharos host](../../README.md#install) (Linux or Windows) to pair
+with. Run `pharos-compositor pair` on a Linux host to get a PIN.
+
+## What to build next
+
+Roughly in order. The Android client is the reference for all of it:
+`client/androidApp/src/main/java/io/github/cursednumber/trireme/`.
+
+1. **Run the Mac client against a host** and report what breaks.
+2. **iOS video.** Call `startVideoStream`, implement `FrameSink`. Each
+   `onFrame` is one Annex-B access unit (HEVC by default). Convert it to
+   length-prefixed samples, build a `CMVideoFormatDescription` from VPS/SPS/PPS,
+   and start with `AVSampleBufferDisplayLayer`. `onFrame` must never block; it
+   runs on the network loop. Hook it up in `ServerSelectorModel.connect`.
+3. **iOS audio.** Implement `AudioSink`: raw Opus packets, 48 kHz stereo, 20 ms.
+4. **iOS input.** `GCController` and touch into the returned `GamepadInput`.
+5. **Host discovery** with `NWBrowser` for `_pharos._udp` (the permission
+   entries are already in `project.yml`).
+6. **Mac audio.** `make_audio_player` in `crates/trireme/src/play.rs` and the
+   Opus codec in `crates/media-audio` are not enabled for macOS.
+
+## TestFlight setup (maintainer)
+
+Needed once, with a paid Apple Developer membership:
+
+1. Register the bundle ID `io.github.cursednumber.trireme` and create the app in
+   App Store Connect.
+2. In App Store Connect, under *Users and Access > Integrations*, create a team
+   API key with the **Admin** role (cloud signing needs it).
+3. In the GitHub repo, create an environment named `apple-staging`. Add yourself
+   as a required reviewer, limit it to the `main` branch, and add these secrets:
+
+   | Secret | Value |
+   |---|---|
+   | `APPLE_TEAM_ID` | the 10-character team ID |
+   | `ASC_KEY_ID` | the API key's ID |
+   | `ASC_ISSUER_ID` | the issuer ID shown above the key list |
+   | `ASC_KEY_P8` | the full text of the downloaded `.p8` file |
+
+Then run *Actions > Apple > Run workflow* with **testflight** ticked. Uploads
+are marked for internal testers only. App Store Connect asks about encryption
+for each build; that is a legal declaration, so it is deliberately not
+pre-answered in `project.yml`.
+
+**Licence:** GPLv3 alone conflicts with Apple's distribution terms, so the project
+grants an [Apple platforms exception](../../LICENSE-APPLE-EXCEPTION.md).
+Contributions must come with the same permission
+([CONTRIBUTING.md](../../CONTRIBUTING.md)). The licence files ship inside the app;
+an in-app screen showing them, the source link, and third-party notices is still
+to be built and is needed before a public release.

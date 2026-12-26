@@ -88,6 +88,12 @@ static CATALOGUE: &[Candidate] = &[
         kind: Kind::Decoder,
     },
     Candidate {
+        id: "videotoolbox",
+        label: "Apple VideoToolbox",
+        token: "videotoolbox",
+        kind: Kind::Hwaccel,
+    },
+    Candidate {
         id: "vaapi",
         label: "VA-API (Intel/AMD)",
         token: "vaapi",
