@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import io.github.cursednumber.trireme.stream.StreamHub
 import io.github.cursednumber.trireme.ui.triremeFocus
 import kotlinx.coroutines.delay
 
@@ -64,6 +66,7 @@ fun UsbShareSection(modifier: Modifier = Modifier) {
         }
     }
     val rows by engine.rows
+    val combo by StreamHub.menuCombo.collectAsState()
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // Off by default: with it off nothing is forwarded and no plug-in prompts fire.
@@ -89,7 +92,8 @@ fun UsbShareSection(modifier: Modifier = Modifier) {
             // silently go nowhere.
             pharos.isBlank() -> "No paired host yet. Pair one on the Hosts screen first."
             else -> "Share a device with ${pharos.replace(",", " or ")}, or Ignore it so " +
-                "Trireme never takes it (e.g. your TV remote, so it keeps driving this screen)."
+                "Trireme never takes it (e.g. your TV remote). Shared controllers still work " +
+                "in this menu: ${combo.label} opens and closes it (Settings, Menu buttons)."
         }
         Text(
             hint,

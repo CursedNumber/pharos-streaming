@@ -29,6 +29,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -63,6 +66,9 @@ import io.github.cursednumber.trireme.stream.StreamHub
 import io.github.cursednumber.trireme.ui.TriremeTokens
 import io.github.cursednumber.trireme.ui.triremeFocus
 import kotlin.math.roundToInt
+
+/** Give up waiting for the menu buttons after this long. */
+private const val MENU_RECORDING_MS = 15_000L
 
 /**
  * The four pace presets surfaced by the pace row. Mirrors `io.github.cursednumber.trireme.stream.PaceMode`; kept
@@ -112,6 +118,8 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
     val cursorOn by StreamHub.cursorMode.collectAsState()
     var holdStartCursor by remember { mutableStateOf(StreamHub.isHoldStartForCursor()) }
     // Physical-mouse sensitivity, cycled through presets (D-pad friendly).
+    val menuCombo by StreamHub.menuCombo.collectAsState()
+    val recordingMenu by StreamHub.menuRecording.collectAsState()
     val mouseSens by StreamHub.mouseSensitivityFlow.collectAsState()
 
 
@@ -316,6 +324,27 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
                 touchAbs = next
                 StreamHub.setTouchAbsolute(next)
             },
+        )
+
+        // --- Menu buttons: press OK, then hold the wanted buttons on the controller. ---
+        if (recordingMenu) DisposableEffect(Unit) {
+            onDispose { StreamHub.stopMenuRecording() }
+        }
+        LaunchedEffect(recordingMenu) {
+            if (recordingMenu) {
+                delay(MENU_RECORDING_MS)
+                StreamHub.stopMenuRecording()
+            }
+        }
+        val menuButtons = if (recordingMenu) "Hold them, then let go…" else menuCombo.label
+        SettingRow(
+            title = "Menu buttons",
+            summary = "Opens and closes this menu. To change it, press OK, then hold the " +
+                "buttons you want together: two or more, or one extra button such as a " +
+                "Flydigi back paddle. Back on the remote cancels.",
+            trailing = menuButtons,
+            state = menuButtons,
+            onClick = { StreamHub.startMenuRecording() },
         )
 
         // --- Controller as cursor: Off / Hold Start / On -----------------------

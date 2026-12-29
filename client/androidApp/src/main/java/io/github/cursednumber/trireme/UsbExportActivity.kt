@@ -39,6 +39,7 @@ import io.github.cursednumber.trireme.ui.TriremeTheme
  */
 class UsbExportActivity : ComponentActivity() {
     private lateinit var engine: UsbExportEngine
+    private val usbMenu by lazy { MenuInputDriver(this) { bounceToStream() } }
     // True when the system opened us on a fresh USB attach. That delivery already
     // granted permission for the device, so the first onResume must NOT also fire
     // a redundant "Allow access?" prompt.
@@ -120,6 +121,12 @@ class UsbExportActivity : ComponentActivity() {
         // granted — unless we were just opened by an attach, which already granted.
         if (!launchedViaAttach) engine.requestMissingPermissions()
         launchedViaAttach = false
+        usbMenu.attach(capturing = true)
+    }
+
+    override fun onPause() {
+        usbMenu.detach()
+        super.onPause()
     }
 }
 
