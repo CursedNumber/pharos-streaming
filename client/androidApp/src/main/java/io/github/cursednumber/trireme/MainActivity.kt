@@ -450,6 +450,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (button != null) {
             heldButtons = if (down) heldButtons or (1 shl button) else heldButtons and (1 shl button).inv()
         }
+        if (StreamHub.menuRecording.value) {
+            when {
+                button != null -> MenuInputDriver.router.record(this, heldButtons)
+                kc == KeyEvent.KEYCODE_BACK -> if (down) StreamHub.stopMenuRecording()
+                // A stick wobbles into d-pad presses while it's clicked: not navigation.
+                kc !in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_CENTER ->
+                    return super.dispatchKeyEvent(event)
+            }
+            return true
+        }
         val combo = StreamHub.menuCombo.value
         val comboOpen = down && event.repeatCount == 0 && button != null &&
             combo.uses(button) && combo.isHeld(heldButtons)

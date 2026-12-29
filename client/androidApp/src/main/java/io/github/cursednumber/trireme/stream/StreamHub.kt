@@ -815,9 +815,10 @@ object StreamHub {
     /** Persist + apply the menu combo, for Android's pads and shared USB ones alike. */
     internal fun setMenuCombo(combo: MenuCombo) {
         applyMenuCombo(combo)
+        stopMenuRecording()
         appContext.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
             .edit()
-            .putString("menu_combo", combo.name)
+            .putInt("menu_buttons", combo.mask)
             .apply()
         Log.i(TAG, "menu combo = ${combo.label}")
     }
@@ -828,9 +829,23 @@ object StreamHub {
     }
 
     private fun readMenuComboPref(ctx: Context): MenuCombo {
-        val name = ctx.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
-            .getString("menu_combo", null)
-        return MenuCombo.entries.firstOrNull { it.name == name } ?: MenuCombo.StartSelect
+        val mask = ctx.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
+            .getInt("menu_buttons", 0)
+        return MenuCombo(mask).takeIf { it.usable } ?: MenuCombo.StartSelect
+    }
+
+    private val _menuRecording = MutableStateFlow(false)
+    /** The next controller buttons held together become the menu combo. */
+    val menuRecording: StateFlow<Boolean> = _menuRecording.asStateFlow()
+
+    fun startMenuRecording() {
+        MenuInputDriver.router.startRecording()
+        _menuRecording.value = true
+    }
+
+    fun stopMenuRecording() {
+        MenuInputDriver.router.stopRecording()
+        _menuRecording.value = false
     }
 
     /** Current physical-mouse sensitivity multiplier (read at input time). */

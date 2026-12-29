@@ -725,9 +725,11 @@ stay local so you can reach your own desktop. Per-class gates
   | keyboard | the host; the Menu key opens the navbar | arrows, Enter, Esc = Back, typing |
   | mouse | the host | client-connected: the pointer; over USB/IP: wheel moves, left = OK, right = Back |
 
-  The menu buttons are Start + Select unless changed (Settings → "Menu buttons"), for a
-  game that uses that combo itself: L3 + R3, Select + L1, Select + R1 or L1 + R1 + Start.
-  The game still sees whichever button of the combo goes down first.
+  The menu buttons are Start + Select unless changed: Settings → "Menu buttons" records
+  any two or more held together (triggers and d-pad excepted), or a single extra button
+  of a Flydigi pad (C, Z, M1-M4, LM, RM), which games usually leave alone. The extra
+  buttons only register while a program on the host has the pad open. The game still
+  sees whichever button of a combo goes down first.
 
   When the navbar opens the host sees everything let go, and a USB/IP device returns
   to the game only once its buttons are released, so the press that closed the navbar

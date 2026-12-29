@@ -18,6 +18,7 @@ import android.view.inspector.WindowInspector
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import io.github.cursednumber.trireme.stream.StreamHub
 
 /**
  * Lets shared USB devices drive one Trireme screen: plays the [MenuEvent]s from
@@ -76,7 +77,7 @@ internal class MenuInputDriver(private val activity: Activity, private val onTog
     private fun handle(ev: MenuEvent) {
         if (ev !is MenuEvent.Key) {
             stopRepeat()
-            onToggle()
+            if (ev is MenuEvent.Recorded) StreamHub.setMenuCombo(ev.combo) else onToggle()
             return
         }
         if (!router.capturing) return
@@ -116,7 +117,8 @@ internal class MenuInputDriver(private val activity: Activity, private val onTog
     }
 
     /** The dispatcher, not a Back key: with predictive back on, Android 13+ ignores
-     *  the key. Activities and Compose dialogs each have their own. */
+     *  the key. Activities and Compose dialogs each have their own; pop-up menus have
+     *  none and close on the key itself. */
     private fun goBack() {
         val root = focusedRoot() ?: return
         if (ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true) {
@@ -124,7 +126,14 @@ internal class MenuInputDriver(private val activity: Activity, private val onTog
                 .hideSoftInputFromWindow(root.windowToken, 0)
             return
         }
-        root.findViewTreeOnBackPressedDispatcherOwner()?.onBackPressedDispatcher?.onBackPressed()
+        val owner = root.findViewTreeOnBackPressedDispatcherOwner()
+        if (owner != null) {
+            owner.onBackPressedDispatcher.onBackPressed()
+        } else {
+            val back = MenuEvent.Key(KeyEvent.KEYCODE_BACK, true)
+            send(KeyEvent.ACTION_DOWN, back, 0)
+            send(KeyEvent.ACTION_UP, back, 0)
+        }
     }
 
     private fun focusedRoot(): View? =

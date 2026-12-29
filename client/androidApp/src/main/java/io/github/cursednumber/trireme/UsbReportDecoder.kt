@@ -47,7 +47,9 @@ private fun ByteArray.zeroed(from: Int, to: Int) = copyOf().also { it.fill(0, fr
 
 private fun comboButtons(
     l1: Boolean, r1: Boolean, select: Boolean, start: Boolean, l3: Boolean, r3: Boolean,
-): Int = (if (l1) 1 shl PAD_L1 else 0) or (if (r1) 1 shl PAD_R1 else 0) or
+    x: Boolean, y: Boolean, home: Boolean = false, extra: Int = 0,
+): Int = (extra shl PAD_EXTRA) or (if (x) 1 shl PAD_X else 0) or (if (y) 1 shl PAD_Y else 0) or
+    (if (home) 1 shl PAD_HOME else 0) or (if (l1) 1 shl PAD_L1 else 0) or (if (r1) 1 shl PAD_R1 else 0) or
     (if (select) 1 shl PAD_SELECT else 0) or (if (start) 1 shl PAD_START else 0) or
     (if (l3) 1 shl PAD_L3 else 0) or (if (r3) 1 shl PAD_R3 else 0)
 
@@ -75,7 +77,8 @@ internal class PadNav {
             if (a) add(KeyEvent.KEYCODE_DPAD_CENTER)
             if (b) add(KeyEvent.KEYCODE_BACK)
         }
-        return InputState(keys, busy, buttons)
+        val ab = (if (a) 1 shl PAD_A else 0) or (if (b) 1 shl PAD_B else 0)
+        return InputState(keys, busy, buttons or ab)
     }
 
     private fun stickDir(x: Float, y: Float): Int {
@@ -116,6 +119,7 @@ internal class XInputDecoder : ReportDecoder {
             buttons = comboButtons(
                 l1 = r.bit(3, 0x01), r1 = r.bit(3, 0x02), select = r.bit(2, 0x20),
                 start = r.bit(2, 0x10), l3 = r.bit(2, 0x40), r3 = r.bit(2, 0x80),
+                x = r.bit(3, 0x40), y = r.bit(3, 0x80), home = r.bit(3, 0x04),
             ),
             busy = r.u8(2) or r.u8(3) != 0, x = r.s16(6), y = -r.s16(8),
         )
@@ -138,6 +142,7 @@ internal class XboxOneDecoder : ReportDecoder {
             buttons = comboButtons(
                 l1 = r.bit(5, 0x10), r1 = r.bit(5, 0x20), select = r.bit(4, 0x08),
                 start = r.bit(4, 0x04), l3 = r.bit(5, 0x40), r3 = r.bit(5, 0x80),
+                x = r.bit(4, 0x40), y = r.bit(4, 0x80),
             ),
             busy = (r.u8(4) and 0xFC) or r.u8(5) != 0, x = r.s16(10), y = -r.s16(12),
         )
@@ -161,6 +166,8 @@ internal class FlydigiDecoder : ReportDecoder {
             buttons = comboButtons(
                 l1 = r.bit(12, 0x04), r1 = r.bit(12, 0x08), select = r.bit(11, 0x40),
                 start = r.bit(12, 0x02), l3 = r.bit(12, 0x40), r3 = r.bit(12, 0x80),
+                x = r.bit(11, 0x80), y = r.bit(12, 0x01), home = r.bit(14, 0x08),
+                extra = r.u8(13), // C, Z, M1-M4, LM, RM
             ),
             busy = r.u8(11) or r.u8(12) or r.u8(13) or (r.u8(14) and 0x09) != 0,
             x = r.s16(3), y = -r.s16(5),
@@ -195,6 +202,7 @@ internal class SwitchProDecoder : ReportDecoder {
             buttons = comboButtons(
                 l1 = r.bit(5, 0x40), r1 = r.bit(3, 0x40), select = r.bit(4, 0x01),
                 start = r.bit(4, 0x02), l3 = r.bit(4, 0x08), r3 = r.bit(4, 0x04),
+                x = r.bit(3, 0x02), y = r.bit(3, 0x01), home = r.bit(4, 0x10),
             ),
             // The top bits of byte 4 describe the pad, not its buttons.
             busy = r.u8(3) or (r.u8(4) and 0x3F) or r.u8(5) != 0,
@@ -404,13 +412,13 @@ internal class HidDecoder private constructor(
             val half = (f.max.toLong() - f.min) / 2f
             return if (half <= 0f) 0f else ((f.read(r) ?: return 0f) - f.middle()) / half
         }
-        // HID only numbers buttons: A, B, L1, R1, Select, Start, L3, R3 as Sony and
+        // HID only numbers buttons: A, B, L1, R1, Select, Start, L3, R3, X, Y as Sony and
         // DirectInput-style pads have them, or pads with a full Android/Linux set.
         val count = fields.count { it.page == PAGE_BUTTON }
         val order = if (vendor == SONY || count < 15) {
-            intArrayOf(2, 3, 5, 6, 9, 10, 11, 12)
+            intArrayOf(2, 3, 5, 6, 9, 10, 11, 12, 1, 4)
         } else {
-            intArrayOf(1, 2, 7, 8, 11, 12, 14, 15)
+            intArrayOf(1, 2, 7, 8, 11, 12, 14, 15, 4, 5)
         }
         return nav.state(
             up = way == 7 || way == 0 || way == 1, down = way in 3..5, left = way == 6, right = way == 2,
@@ -418,6 +426,7 @@ internal class HidDecoder private constructor(
             buttons = comboButtons(
                 l1 = order[2] in b, r1 = order[3] in b, select = order[4] in b,
                 start = order[5] in b, l3 = order[6] in b, r3 = order[7] in b,
+                x = order[8] in b, y = order[9] in b, home = 13 in b,
             ),
             busy = b.isNotEmpty() || way >= 0, x = axis(X), y = axis(Y),
         )

@@ -52,12 +52,47 @@ class MenuInputTest {
     }
 
     @Test fun aDifferentComboLeavesStartSelectToTheGame() {
-        router.combo = MenuCombo.Sticks
+        router.combo = MenuCombo.of(PAD_L3, PAD_R3)
         val tap = tap()
         assertArrayEquals(xCombo, tap.onReport(xCombo))
         assertArrayEquals("one stick alone", xIdle.with(2 to 0x40), tap.onReport(xIdle.with(2 to 0x40)))
         assertEquals(emptyList<MenuEvent>(), taken())
         assertArrayEquals(xIdle, tap.onReport(xIdle.with(2 to 0xC0)))
+        assertEquals(listOf(MenuEvent.Toggle), taken())
+    }
+
+    @Test fun recordingTakesTheButtonsHeldTogether() {
+        val tap = tap()
+        router.capturing = true
+        router.startRecording()
+        tap.onReport(xA) // one ordinary button is not enough
+        tap.onReport(xIdle)
+        assertEquals(emptyList<MenuEvent>(), taken())
+        tap.onReport(xIdle.with(3 to 0x01))
+        tap.onReport(xIdle.with(3 to 0x03))
+        tap.onReport(xIdle.with(3 to 0x02))
+        assertEquals("not before they're let go", emptyList<MenuEvent>(), taken())
+        tap.onReport(xIdle)
+        val combo = MenuCombo.of(PAD_L1, PAD_R1)
+        assertEquals(listOf(MenuEvent.Recorded(combo)), taken())
+        assertEquals("L1 + R1", combo.label)
+        tap.onReport(xA)
+        assertEquals("back to normal", listOf(press(KeyEvent.KEYCODE_DPAD_CENTER)), taken())
+    }
+
+    @Test fun aSinglePaddleCanOpenTheMenuUnseenByTheGame() {
+        val tap = tap(FlydigiDecoder())
+        val paddle = flydigi(13 to 0x04)
+        router.capturing = true
+        router.startRecording()
+        tap.onReport(paddle)
+        tap.onReport(flydigi())
+        val combo = (taken().single() as MenuEvent.Recorded).combo
+        assertEquals("M1", combo.label)
+        router.combo = combo
+        router.capturing = false
+        tap.onReport(flydigi())
+        assertArrayEquals(flydigi(17 to 0), tap.onReport(paddle))
         assertEquals(listOf(MenuEvent.Toggle), taken())
     }
 

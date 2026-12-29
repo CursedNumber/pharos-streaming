@@ -36,24 +36,32 @@ data class PadSensorCaps(
     val accel: Boolean,
 )
 
+internal const val PAD_A = 0
+internal const val PAD_B = 1
+internal const val PAD_X = 2
+internal const val PAD_Y = 3
 internal const val PAD_L1 = 4
 internal const val PAD_R1 = 5
 internal const val PAD_SELECT = 6
 internal const val PAD_START = 7
+internal const val PAD_HOME = 8
 internal const val PAD_L3 = 9
 internal const val PAD_R3 = 10
 
+/** First of a Flydigi pad's extra buttons, which the host's virtual pads don't have. */
+internal const val PAD_EXTRA = 16
+
 /** Trireme's canonical index of a gamepad button keycode (core_proto::gamepad). */
 internal fun padButtonIndex(keyCode: Int): Int? = when (keyCode) {
-    KeyEvent.KEYCODE_BUTTON_A -> 0
-    KeyEvent.KEYCODE_BUTTON_B -> 1
-    KeyEvent.KEYCODE_BUTTON_X -> 2
-    KeyEvent.KEYCODE_BUTTON_Y -> 3
+    KeyEvent.KEYCODE_BUTTON_A -> PAD_A
+    KeyEvent.KEYCODE_BUTTON_B -> PAD_B
+    KeyEvent.KEYCODE_BUTTON_X -> PAD_X
+    KeyEvent.KEYCODE_BUTTON_Y -> PAD_Y
     KeyEvent.KEYCODE_BUTTON_L1 -> PAD_L1
     KeyEvent.KEYCODE_BUTTON_R1 -> PAD_R1
     KeyEvent.KEYCODE_BUTTON_SELECT -> PAD_SELECT
     KeyEvent.KEYCODE_BUTTON_START -> PAD_START
-    KeyEvent.KEYCODE_BUTTON_MODE -> 8
+    KeyEvent.KEYCODE_BUTTON_MODE -> PAD_HOME
     KeyEvent.KEYCODE_BUTTON_THUMBL -> PAD_L3
     KeyEvent.KEYCODE_BUTTON_THUMBR -> PAD_R3
     else -> null

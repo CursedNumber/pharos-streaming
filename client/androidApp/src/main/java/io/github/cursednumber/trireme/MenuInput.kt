@@ -23,27 +23,39 @@ package io.github.cursednumber.trireme
  * [MenuTap] reads those from the USB reports on their way to the host.
  */
 
-/** The controller buttons that open and close the menu when held together
- *  (Settings → Menu buttons). A game may use any of them itself, hence the choice. */
-internal enum class MenuCombo(val label: String, vararg buttons: Int) {
-    StartSelect("Start + Select", PAD_START, PAD_SELECT),
-    Sticks("L3 + R3 (press both sticks)", PAD_L3, PAD_R3),
-    SelectL1("Select + L1", PAD_SELECT, PAD_L1),
-    SelectR1("Select + R1", PAD_SELECT, PAD_R1),
-    ShouldersStart("L1 + R1 + Start", PAD_L1, PAD_R1, PAD_START);
-
-    private val mask = buttons.fold(0) { acc, b -> acc or (1 shl b) }
-
-    /** Whether all of the combo is among [held] (a bit per [padButtonIndex]). */
+/** The controller buttons that open and close the menu when held together (Settings →
+ *  Menu buttons), a bit per [padButtonIndex] or [PAD_EXTRA]. */
+internal data class MenuCombo(val mask: Int) {
+    /** Whether all of the combo is among [held]. */
     fun isHeld(held: Int) = held and mask == mask
 
     fun uses(button: Int) = mask and (1 shl button) != 0
+
+    /** Two buttons or more, so ordinary play doesn't trip it; one is enough if it's an
+     *  extra button that games don't have. */
+    val usable get() = mask.countOneBits() >= 2 || mask ushr PAD_EXTRA != 0
+
+    val label get() = NAMES.filter { uses(it.first) }.joinToString(" + ") { it.second }
+
+    companion object {
+        private val NAMES = listOf(
+            PAD_START to "Start", PAD_SELECT to "Select", PAD_HOME to "Home",
+            PAD_L1 to "L1", PAD_R1 to "R1", PAD_L3 to "L3", PAD_R3 to "R3",
+            PAD_A to "A", PAD_B to "B", PAD_X to "X", PAD_Y to "Y",
+        ) + listOf("C", "Z", "M1", "M2", "M3", "M4", "LM", "RM")
+            .mapIndexed { i, name -> PAD_EXTRA + i to name }
+
+        fun of(vararg buttons: Int) = MenuCombo(buttons.fold(0) { acc, b -> acc or (1 shl b) })
+        val StartSelect = of(PAD_START, PAD_SELECT)
+    }
 }
 
 internal sealed interface MenuEvent {
     data class Key(val code: Int, val down: Boolean, val shift: Boolean = false) : MenuEvent
     /** Open the menu, or close it. */
     data object Toggle : MenuEvent
+    /** The user picked these menu buttons. */
+    data class Recorded(val combo: MenuCombo) : MenuEvent
 }
 
 /** Turns what shared USB devices do into menu events. [emit] runs on USB threads. */
@@ -58,9 +70,38 @@ internal class MenuRouter(private val emit: (MenuEvent) -> Unit) {
     /** Input belongs to Trireme rather than the host. */
     @Volatile var capturing = false
 
+    /** The next buttons held together become the menu combo, instead of doing anything. */
+    val recording get() = record != null
+    @Volatile private var record: HashMap<Any, Int>? = null
+
+    fun startRecording() { record = HashMap() }
+    fun stopRecording() { record = null }
+
+    /** While recording: [source] (one controller) now holds [held]. The most buttons it
+     *  held at once count, and only when all are let go, so their order is free. */
+    fun record(source: Any, held: Int) {
+        val most = record ?: return
+        val combo = synchronized(most) {
+            val best = most[source] ?: 0
+            if (held != 0) {
+                if (held.countOneBits() > best.countOneBits()) most[source] = held
+                return
+            }
+            most.remove(source)
+            MenuCombo(best)
+        }
+        if (!combo.usable) return // a single ordinary button: keep waiting
+        record = null
+        emit(MenuEvent.Recorded(combo))
+    }
+
     /** Emit what changed from [prev] to [now]. [sent] holds the device's keys the
      *  menu was told are down. Returns true if this was the menu gesture. */
     fun report(prev: InputState, now: InputState, sent: MutableSet<Int>): Boolean {
+        if (recording) {
+            sent.clear()
+            return false
+        }
         if (present && gesture(now) && !gesture(prev)) {
             sent.clear()
             emit(MenuEvent.Toggle)
@@ -156,6 +197,7 @@ internal class MenuTap(
         state = now
         if (decoder.primary) group.primaryReported()
         val shadowed = !decoder.primary && group.primaryActive()
+        if (!shadowed && now.buttons != prev.buttons) router.record(this, now.buttons)
         val gesture = !shadowed && router.report(prev, now, sent)
         if (gesture || router.capturing) {
             withheld = true
