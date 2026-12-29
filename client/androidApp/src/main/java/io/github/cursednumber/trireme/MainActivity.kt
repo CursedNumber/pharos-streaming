@@ -158,6 +158,15 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     // immediately click the focused rail item / row.
     private var swallowCenterUntilUp = false
 
+    // Controllers, keyboards and mice shared over USB/IP, which Android can't see
+    // (who owns which input when: MenuInput.kt).
+    private val usbMenu by lazy {
+        MenuInputDriver(this) { if (navMode.value == NavMode.Hidden) openNavbar() else closeNavbar() }
+    }
+
+    // evdev codes of keyboard keys currently held down on the host.
+    private val hostKeys = HashSet<Int>()
+
     // --- Touch → host pointer gesture state (see onTouchEvent) ---
     private val hasTouch by lazy {
         packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN)
@@ -304,6 +313,15 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Log.i(TAG, "mouseDiag capture listener attached to compose view")
                 updatePointerCapture()
             }
+            // Sessions come and go without the navbar moving; keep asking rather than
+            // rely on every such path to say so, since a stale answer means a pad that
+            // is dead in the game.
+            LaunchedEffect(Unit) {
+                while (true) {
+                    updateMenuCapture()
+                    delay(500)
+                }
+            }
             TriremeTheme {
                 ShellContent(
                     mode = navMode.value,
@@ -329,6 +347,12 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         // (e.g. after a swipe or returning from another activity).
         WindowInsetsControllerCompat(window, window.decorView)
             .hide(WindowInsetsCompat.Type.systemBars())
+        usbMenu.attach(wantsMenuCapture())
+    }
+
+    override fun onPause() {
+        usbMenu.detach()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -355,10 +379,22 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             tPressed = false
         }
         tScrolling = false
-        if (navMode.value == NavMode.Hidden) navMode.value = NavMode.Peek
+        if (navMode.value == NavMode.Hidden) {
+            navMode.value = NavMode.Peek
+            // From here on releases go to the menu, so let go of everything now.
+            StreamHub.releaseControllers()
+            StreamHub.activeGamepad()?.let { gp -> hostKeys.forEach { gp.key(it.toUInt(), false) } }
+            hostKeys.clear()
+        }
         peekTick.value++
         updatePointerCapture() // navbar up → release capture so the remote drives it
+        updateMenuCapture()
     }
+
+    /** Input drives Trireme when the navbar is up, or when there's nothing to stream to. */
+    private fun wantsMenuCapture() = navMode.value != NavMode.Hidden || !StreamHub.hasActiveSession()
+
+    private fun updateMenuCapture() = usbMenu.setCapturing(wantsMenuCapture())
 
     /** Expand Peek → Full (rail + active pane); cancels the auto-hide timer. */
     private fun expandToFull() {
@@ -370,6 +406,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun closeNavbar() {
         navMode.value = NavMode.Hidden
         updatePointerCapture() // back to the stream → recapture the mouse
+        updateMenuCapture()
     }
 
     // ============================================================
@@ -405,6 +442,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         val kc = event.keyCode
         val down = event.action == KeyEvent.ACTION_DOWN
         val up = event.action == KeyEvent.ACTION_UP
+        if (down && !usbMenu.injecting) usbMenu.stopRepeat()
 
         // Track the gamepad Start+Select combo — preserved couch opener.
         when (kc) {
@@ -425,6 +463,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         if (navMode.value == NavMode.Hidden) {
             // --- Stream (navbar HIDDEN) ---
+            // Before the pad gets the key, or it would swallow the combo.
+            if (comboOpen) {
+                openNavbar()
+                return true
+            }
             // Controller-as-cursor input.
             //   • HOLD Start ~4.5s (Artemis-style, gated by the Settings option) to
             //     TOGGLE cursor mode on/off. Start is NOT consumed — a normal tap
@@ -470,8 +513,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             // Forward to the active session FIRST: ControllerManager only consumes
             // input from a REGISTERED gamepad (incl. its d-pad → host hat axes), so a
             // connected pad's DPAD_LEFT/UP reaches the game instead of being eaten by
-            // the reveal rule below. The TV remote's d-pad is NOT a registered
-            // controller, so it falls through and still opens the navbar. This ordering
+            // the reveal rule below. This ordering
             // fixes the live-validated gamepad regression where pressing d-pad left/up
             // on an Elite 2 / Flydigi / Switch Pro popped the navbar mid-game.
             //
@@ -479,25 +521,16 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             // it works for gesture-nav swipe-back + predictive back too — see onCreate.)
             if (StreamHub.dispatchControllerKey(event)) return true
 
-            // Reveal rules for the remote/keyboard (no registered pad consumed it):
-            // the stream surface has no focusable content, so a D-pad nudge toward the
-            // navbar (LEFT, its edge) or UP (top edge) reveals it; a long-press of OK
-            // and the gamepad Start+Select combo also open it (remotes that grab Menu
-            // still deliver D-pad/OK to us). As a belt-and-braces guard the edge reveal
-            // is restricted to non-gamepad/joystick sources so a pad never triggers it.
-            val fromPad = event.source and android.view.InputDevice.SOURCE_GAMEPAD != 0 ||
-                event.source and android.view.InputDevice.SOURCE_JOYSTICK != 0
-            // A registered pad's d-pad goes to the GAME while a session is active (so it
-            // doesn't pop the navbar mid-play — use Start+Select to open then). But when
-            // DISCONNECTED (no active session) there's nothing to forward to, so let a
-            // controller's LEFT/UP reveal the menu too — otherwise a pad-only user is
-            // stuck on a dead stream. The TV remote (not a pad) always reveals.
-            val noSession = StreamHub.activeGamepad() == null
-            val edgeReveal = down && (!fromPad || noSession) &&
+            // Reveal rules for the remote/keyboard (no registered pad consumed it): Menu
+            // or a long-press of OK (remotes that grab Menu still deliver OK to us).
+            // With nothing streaming, LEFT (the navbar's edge) or UP on any device
+            // reveals it too. While streaming, arrows go to the host from whatever sent
+            // them: a keyboard's belong to the game, and the remote's steer Big Picture.
+            val edgeReveal = down && StreamHub.activeGamepad() == null &&
                 (kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_UP)
             val longOk = kc == KeyEvent.KEYCODE_DPAD_CENTER && down && event.repeatCount == 1
             val menu = kc == KeyEvent.KEYCODE_MENU && down
-            if (edgeReveal || longOk || comboOpen || menu) {
+            if (edgeReveal || longOk || menu) {
                 swallowCenterUntilUp = kc == KeyEvent.KEYCODE_DPAD_CENTER
                 openNavbar()
                 return true
@@ -569,9 +602,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         return when (event.action) {
             KeyEvent.ACTION_DOWN -> {
+                hostKeys += event.scanCode
                 gp.key(event.scanCode.toUInt(), true); true
             }
             KeyEvent.ACTION_UP -> {
+                hostKeys -= event.scanCode
                 gp.key(event.scanCode.toUInt(), false); true
             }
             else -> false

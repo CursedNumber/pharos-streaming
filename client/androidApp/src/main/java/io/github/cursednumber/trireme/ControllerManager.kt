@@ -281,6 +281,20 @@ class ControllerManager(
         return true
     }
 
+    /** Let go of everything on the host's pads: the menu is taking over, and the
+     *  host won't hear about releases that happen while it's open. */
+    fun releaseAll() {
+        lastButton.keys.toList().forEach { lastButton[it] = false }
+        dpadHeld.clear()
+        for (slot in slotOf.values) {
+            for (idx in 0..BUTTON_MAX) sink.button(slot.toUByte(), idx.toUByte(), false)
+            for (idx in AX_LX..AX_HY) {
+                lastAxis[stateKey(slot, idx)] = 0f
+                sink.axis(slot.toUByte(), idx.toUByte(), 0f)
+            }
+        }
+    }
+
     private fun isDpadKey(kc: Int): Boolean = kc == KeyEvent.KEYCODE_DPAD_UP ||
         kc == KeyEvent.KEYCODE_DPAD_DOWN ||
         kc == KeyEvent.KEYCODE_DPAD_LEFT ||
@@ -474,6 +488,7 @@ class ControllerManager(
     companion object {
         private const val TAG = "TriremePads"
         private const val MAX_PADS = 8
+        private const val BUTTON_MAX = 10 // highest index in [buttonIndex]
         private const val CENTER_DEADZONE = 0.06f
         private const val AXIS_EPSILON = 0.004f
 

@@ -681,6 +681,11 @@ object StreamHub {
     fun dispatchControllerMotion(event: MotionEvent): Boolean =
         controllers?.onMotion(event) == true
 
+    /** Release every button and stick held on the host's pads (the menu opened). */
+    fun releaseControllers() {
+        controllers?.releaseAll()
+    }
+
     // --- Pad-vs-pointer input-source arbitration (see SRC_TOUCH/SRC_GAMEPAD) ---
 
     /** Real controller activity (a button, or a stick past the deadzone) claims the

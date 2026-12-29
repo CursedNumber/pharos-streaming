@@ -715,5 +715,23 @@ stay local so you can reach your own desktop. Per-class gates
   left click, two fingers = scroll). Touch is active only while the navbar is
   hidden, so it never fights the navbar gestures.
 
+  Each device has one owner at a time, whether it's connected to the client's own
+  Bluetooth/USB or shared over USB/IP:
+
+  | device | navbar hidden, streaming | navbar open, or nothing streaming |
+  |---|---|---|
+  | TV remote | Back, Menu and held OK open the navbar; arrows and OK go to the host | drives Trireme |
+  | controller | the host; **Start + Select** opens the navbar | d-pad / left stick, A = OK, B = Back, Start + Select closes |
+  | keyboard | the host; the Menu key opens the navbar | arrows, Enter, Esc = Back, typing |
+  | mouse | the host | client-connected: the pointer; over USB/IP: wheel moves, left = OK, right = Back |
+
+  When the navbar opens the host sees everything let go, and a USB/IP device returns
+  to the game only once its buttons are released, so the press that closed the navbar
+  doesn't act there too. Among several devices the newest press wins, and a remote
+  press stops a direction held on another device. Over USB/IP this covers Xbox
+  360/One, Flydigi, Switch Pro and standard HID controllers, keyboards and mice, not
+  what is paired to a shared Bluetooth dongle. An Xbox One or Switch Pro pad needs
+  the host to have started it first. The on-screen keyboard needs the remote.
+
 All client input is gated **host-side per device**: it is silently discarded until
 that peer is input-enabled (via the panel or `multi.toml`).

@@ -89,7 +89,8 @@ fun UsbShareSection(modifier: Modifier = Modifier) {
             // silently go nowhere.
             pharos.isBlank() -> "No paired host yet. Pair one on the Hosts screen first."
             else -> "Share a device with ${pharos.replace(",", " or ")}, or Ignore it so " +
-                "Trireme never takes it (e.g. your TV remote, so it keeps driving this screen)."
+                "Trireme never takes it (e.g. your TV remote). Shared controllers still work " +
+                "in this menu: Start + Select opens and closes it."
         }
         Text(
             hint,
