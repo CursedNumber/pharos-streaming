@@ -1,0 +1,181 @@
+name: Apple
+
+# iOS app + macOS desktop client. Separate from ci.yml so it only runs when
+# something that can affect the Apple builds changed.
+#
+# Artifacts on every run:
+#   trireme-ios-simulator   the .app for an iOS Simulator (no Apple account needed)
+#   trireme-macos-arm64     command-line build of the desktop client
+#
+# TestFlight (staging) is manual: Run workflow -> tick "testflight". It needs
+# the four secrets listed in client/iosApp/README.md.
+
+on:
+  push:
+    branches: [ main ]
+    paths: &paths
+      - "client/iosApp/**"
+      - "crates/**"
+      - "vendor/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "LICENSE*"
+      - "NOTICE"
+      - ".github/workflows/apple.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: "Sign and upload the iOS app to TestFlight"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+jobs:
+  ios:
+    name: iOS app
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install xcodegen
+      - name: build the Rust core + Swift bindings
+        run: client/iosApp/build-rust-ios.sh
+      - name: generate the Xcode project
+        working-directory: client/iosApp
+        run: xcodegen generate
+      - name: build for the simulator
+        working-directory: client/iosApp
+        run: |
+          set -o pipefail
+          xcodebuild build -project Trireme.xcodeproj -scheme Trireme \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+      # Release + device SDK, unsigned: catches what the simulator build can't,
+      # before anyone spends a TestFlight upload on it.
+      - name: build for a device (unsigned)
+        working-directory: client/iosApp
+        run: |
+          xcodebuild build -project Trireme.xcodeproj -scheme Trireme \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+      # The app calls into the Rust core at launch, so staying alive proves the
+      # library loads and matches the generated bindings.
+      - name: launch it in a simulator
+        working-directory: client/iosApp
+        run: |
+          APP=build/Build/Products/Debug-iphonesimulator/Trireme.app
+          for f in LICENSE LICENSE-APPLE-EXCEPTION.md NOTICE; do test -f "$APP/$f"; done
+          UDID="$(xcrun simctl list devices available -j |
+            jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID"
+          xcrun simctl install "$UDID" "$APP"
+          PID="$(xcrun simctl launch "$UDID" io.github.cursednumber.trireme | awk '{print $NF}')"
+          sleep 15
+          xcrun simctl io "$UDID" screenshot build/launch.png
+          kill -0 "$PID" || { echo "::error::Trireme exited after launch"; exit 1; }
+          ditto -c -k --keepParent "$APP" build/Trireme-simulator.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trireme-ios-simulator
+          path: |
+            client/iosApp/build/Trireme-simulator.zip
+            client/iosApp/build/launch.png
+
+  macos:
+    name: macOS desktop client
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      PKGS: -p trireme -p usbip-export -p core-ffi -p core-crypto -p core-proto -p core-usbip -p transport -p media-decode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install libusb ffmpeg
+      - name: clippy
+        run: cargo clippy $PKGS --locked -- -D warnings
+      - name: test
+        run: cargo test $PKGS --lib --bins --locked
+      - name: build
+        run: cargo build --release --locked -p trireme -p usbip-export
+      - name: package
+        run: |
+          mkdir -p dist/trireme-macos-arm64
+          cp target/release/trireme target/release/trireme-usbexport LICENSE LICENSE-APPLE-EXCEPTION.md NOTICE README.md dist/trireme-macos-arm64/
+          tar -C dist -czf dist/trireme-macos-arm64.tar.gz trireme-macos-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trireme-macos-arm64
+          path: dist/trireme-macos-arm64.tar.gz
+
+  testflight:
+    name: TestFlight upload
+    needs: ios
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    runs-on: macos-latest
+    timeout-minutes: 60
+    # Secrets live on this environment, which can also require an approval.
+    environment: apple-staging
+    steps:
+      - name: check the signing secrets are set
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          for v in TEAM_ID KEY_ID ISSUER_ID KEY_P8; do
+            [ -n "${!v}" ] || { echo "::error::$v is empty; see client/iosApp/README.md (TestFlight setup)"; exit 1; }
+          done
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+      # No build cache here: this job produces the signed build.
+      - run: brew install xcodegen
+      - run: client/iosApp/build-rust-ios.sh
+      - name: archive, sign, upload
+        working-directory: client/iosApp
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          KEY="$RUNNER_TEMP/asc.p8"
+          trap 'rm -f "$KEY"' EXIT
+          (umask 077; printf '%s\n' "$KEY_P8" > "$KEY")
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY"
+                -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
+          VER="$(grep -m1 '^version' ../../Cargo.toml | cut -d'"' -f2)"
+          xcodegen generate
+          xcodebuild archive -project Trireme.xcodeproj -scheme Trireme \
+            -destination 'generic/platform=iOS' -archivePath build/Trireme.xcarchive \
+            DEVELOPMENT_TEAM="$TEAM_ID" MARKETING_VERSION="$VER" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "${AUTH[@]}"
+          cat > build/export.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>testFlightInternalTestingOnly</key><true/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath build/Trireme.xcarchive \
+            -exportPath build/export -exportOptionsPlist build/export.plist "${AUTH[@]}"

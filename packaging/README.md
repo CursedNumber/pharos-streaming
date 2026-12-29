@@ -24,6 +24,10 @@ by hand from `ldd` of the release binaries; dpkg-shlibdeps is deliberately
 not used because it would hard-pin an exact `libnvidia-encode-NNN` driver
 package (the NVIDIA libs must stay a soft requirement).
 
+Apple builds are separate: `.github/workflows/apple.yml` builds the iOS app and
+the macOS desktop client, and uploads to TestFlight on request. Nothing Apple
+is attached to releases yet. See [`client/iosApp/README.md`](../client/iosApp/README.md).
+
 ## How a release is cut
 
 1. Bump `version` under `[workspace.package]` in the root `Cargo.toml`

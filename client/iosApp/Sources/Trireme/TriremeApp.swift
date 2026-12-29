@@ -7,6 +7,12 @@ import SwiftUI
 // driven by the SAME Rust core via UniFFI-generated Swift bindings.
 @main
 struct TriremeApp: App {
+    init() {
+        // First call into the Rust core: a stale library/bindings pair fails
+        // here at launch (CI checks this) rather than mid-pairing.
+        initLogging(level: "info")
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
