@@ -9,13 +9,15 @@ import kotlin.math.abs
 /**
  * What a shared USB device is doing right now, reduced to what Trireme's menu
  * understands. [keys] are Android keycodes held down; [pulses] are one-off presses
- * (a wheel notch); [toggle] is the "open or close the menu" gesture; [busy] means
- * any button or key at all is held, menu-relevant or not.
+ * (a wheel notch); [buttons] are the pad buttons a [MenuCombo] can use, as a bit per
+ * [padButtonIndex]; [menuKey] is a keyboard's Menu key; [busy] means any button or
+ * key at all is held, menu-relevant or not.
  */
 internal data class InputState(
     val keys: Set<Int> = emptySet(),
     val busy: Boolean = false,
-    val toggle: Boolean = false,
+    val buttons: Int = 0,
+    val menuKey: Boolean = false,
     val pulses: List<Int> = emptyList(),
     val shift: Boolean = false,
 )
@@ -43,6 +45,12 @@ private fun ByteArray.s16(i: Int) = (u8(i) or (this[i + 1].toInt() shl 8)) / 327
 private fun ByteArray.bit(i: Int, mask: Int) = u8(i) and mask != 0
 private fun ByteArray.zeroed(from: Int, to: Int) = copyOf().also { it.fill(0, from, minOf(to, it.size)) }
 
+private fun comboButtons(
+    l1: Boolean, r1: Boolean, select: Boolean, start: Boolean, l3: Boolean, r3: Boolean,
+): Int = (if (l1) 1 shl PAD_L1 else 0) or (if (r1) 1 shl PAD_R1 else 0) or
+    (if (select) 1 shl PAD_SELECT else 0) or (if (start) 1 shl PAD_START else 0) or
+    (if (l3) 1 shl PAD_L3 else 0) or (if (r3) 1 shl PAD_R3 else 0)
+
 /** Turns a pad's d-pad, left stick and buttons into menu input. */
 internal class PadNav {
     private var stick = 0
@@ -50,7 +58,7 @@ internal class PadNav {
     /** [x] is right-positive and [y] down-positive, both -1..1. */
     fun state(
         up: Boolean, down: Boolean, left: Boolean, right: Boolean,
-        a: Boolean, b: Boolean, start: Boolean, select: Boolean,
+        a: Boolean, b: Boolean, buttons: Int,
         busy: Boolean, x: Float, y: Float,
     ): InputState {
         stick = stickDir(x, y)
@@ -67,7 +75,7 @@ internal class PadNav {
             if (a) add(KeyEvent.KEYCODE_DPAD_CENTER)
             if (b) add(KeyEvent.KEYCODE_BACK)
         }
-        return InputState(keys, busy, toggle = start && select)
+        return InputState(keys, busy, buttons)
     }
 
     private fun stickDir(x: Float, y: Float): Int {
@@ -104,7 +112,11 @@ internal class XInputDecoder : ReportDecoder {
         if (!isInput(r)) return null
         return nav.state(
             up = r.bit(2, 0x01), down = r.bit(2, 0x02), left = r.bit(2, 0x04), right = r.bit(2, 0x08),
-            a = r.bit(3, 0x10), b = r.bit(3, 0x20), start = r.bit(2, 0x10), select = r.bit(2, 0x20),
+            a = r.bit(3, 0x10), b = r.bit(3, 0x20),
+            buttons = comboButtons(
+                l1 = r.bit(3, 0x01), r1 = r.bit(3, 0x02), select = r.bit(2, 0x20),
+                start = r.bit(2, 0x10), l3 = r.bit(2, 0x40), r3 = r.bit(2, 0x80),
+            ),
             busy = r.u8(2) or r.u8(3) != 0, x = r.s16(6), y = -r.s16(8),
         )
     }
@@ -122,7 +134,11 @@ internal class XboxOneDecoder : ReportDecoder {
         if (!isInput(r)) return null
         return nav.state(
             up = r.bit(5, 0x01), down = r.bit(5, 0x02), left = r.bit(5, 0x04), right = r.bit(5, 0x08),
-            a = r.bit(4, 0x10), b = r.bit(4, 0x20), start = r.bit(4, 0x04), select = r.bit(4, 0x08),
+            a = r.bit(4, 0x10), b = r.bit(4, 0x20),
+            buttons = comboButtons(
+                l1 = r.bit(5, 0x10), r1 = r.bit(5, 0x20), select = r.bit(4, 0x08),
+                start = r.bit(4, 0x04), l3 = r.bit(5, 0x40), r3 = r.bit(5, 0x80),
+            ),
             busy = (r.u8(4) and 0xFC) or r.u8(5) != 0, x = r.s16(10), y = -r.s16(12),
         )
     }
@@ -141,7 +157,11 @@ internal class FlydigiDecoder : ReportDecoder {
         if (!isInput(r)) return null
         return nav.state(
             up = r.bit(11, 0x01), right = r.bit(11, 0x02), down = r.bit(11, 0x04), left = r.bit(11, 0x08),
-            a = r.bit(11, 0x10), b = r.bit(11, 0x20), start = r.bit(12, 0x02), select = r.bit(11, 0x40),
+            a = r.bit(11, 0x10), b = r.bit(11, 0x20),
+            buttons = comboButtons(
+                l1 = r.bit(12, 0x04), r1 = r.bit(12, 0x08), select = r.bit(11, 0x40),
+                start = r.bit(12, 0x02), l3 = r.bit(12, 0x40), r3 = r.bit(12, 0x80),
+            ),
             busy = r.u8(11) or r.u8(12) or r.u8(13) or (r.u8(14) and 0x09) != 0,
             x = r.s16(3), y = -r.s16(5),
         )
@@ -171,7 +191,11 @@ internal class SwitchProDecoder : ReportDecoder {
         val y = (r.u8(7) shr 4) or (r.u8(8) shl 4)
         return nav.state(
             down = r.bit(5, 0x01), up = r.bit(5, 0x02), right = r.bit(5, 0x04), left = r.bit(5, 0x08),
-            a = r.bit(3, 0x08), b = r.bit(3, 0x04), start = r.bit(4, 0x02), select = r.bit(4, 0x01),
+            a = r.bit(3, 0x08), b = r.bit(3, 0x04),
+            buttons = comboButtons(
+                l1 = r.bit(5, 0x40), r1 = r.bit(3, 0x40), select = r.bit(4, 0x01),
+                start = r.bit(4, 0x02), l3 = r.bit(4, 0x08), r3 = r.bit(4, 0x04),
+            ),
             // The top bits of byte 4 describe the pad, not its buttons.
             busy = r.u8(3) or (r.u8(4) and 0x3F) or r.u8(5) != 0,
             // Raw sticks swing roughly 1400 either side of 2048.
@@ -326,7 +350,8 @@ internal class HidDecoder private constructor(
         return InputState(
             keys = all.flatMapTo(HashSet()) { it.keys },
             busy = all.any { it.busy },
-            toggle = all.any { it.toggle },
+            buttons = all.fold(0) { acc, s -> acc or s.buttons },
+            menuKey = all.any { it.menuKey },
             pulses = now.pulses,
             shift = all.any { it.shift },
         )
@@ -343,7 +368,7 @@ internal class HidDecoder private constructor(
         return InputState(
             keys = held.mapNotNullTo(HashSet()) { keyCode(it) },
             busy = held.isNotEmpty(),
-            toggle = 0x65 in held || 0x76 in held, // the Menu key
+            menuKey = 0x65 in held || 0x76 in held,
             shift = 0xE1 in held || 0xE5 in held,
         )
     }
@@ -379,13 +404,21 @@ internal class HidDecoder private constructor(
             val half = (f.max.toLong() - f.min) / 2f
             return if (half <= 0f) 0f else ((f.read(r) ?: return 0f) - f.middle()) / half
         }
-        // HID only numbers buttons. Sony and DirectInput-style pads put A/B/Select/
-        // Start at 2/3/9/10; pads with a full Android/Linux set at 1/2/11/12.
+        // HID only numbers buttons: A, B, L1, R1, Select, Start, L3, R3 as Sony and
+        // DirectInput-style pads have them, or pads with a full Android/Linux set.
         val count = fields.count { it.page == PAGE_BUTTON }
-        val order = if (vendor == SONY || count < 15) intArrayOf(2, 3, 9, 10) else intArrayOf(1, 2, 11, 12)
+        val order = if (vendor == SONY || count < 15) {
+            intArrayOf(2, 3, 5, 6, 9, 10, 11, 12)
+        } else {
+            intArrayOf(1, 2, 7, 8, 11, 12, 14, 15)
+        }
         return nav.state(
             up = way == 7 || way == 0 || way == 1, down = way in 3..5, left = way == 6, right = way == 2,
-            a = order[0] in b, b = order[1] in b, select = order[2] in b, start = order[3] in b,
+            a = order[0] in b, b = order[1] in b,
+            buttons = comboButtons(
+                l1 = order[2] in b, r1 = order[3] in b, select = order[4] in b,
+                start = order[5] in b, l3 = order[6] in b, r3 = order[7] in b,
+            ),
             busy = b.isNotEmpty() || way >= 0, x = axis(X), y = axis(Y),
         )
     }

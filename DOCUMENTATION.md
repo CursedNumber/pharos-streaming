@@ -721,9 +721,13 @@ stay local so you can reach your own desktop. Per-class gates
   | device | navbar hidden, streaming | navbar open, or nothing streaming |
   |---|---|---|
   | TV remote | Back, Menu and held OK open the navbar; arrows and OK go to the host | drives Trireme |
-  | controller | the host; **Start + Select** opens the navbar | d-pad / left stick, A = OK, B = Back, Start + Select closes |
+  | controller | the host; the **menu buttons** open the navbar | d-pad / left stick, A = OK, B = Back, menu buttons close |
   | keyboard | the host; the Menu key opens the navbar | arrows, Enter, Esc = Back, typing |
   | mouse | the host | client-connected: the pointer; over USB/IP: wheel moves, left = OK, right = Back |
+
+  The menu buttons are Start + Select unless changed (Settings → "Menu buttons"), for a
+  game that uses that combo itself: L3 + R3, Select + L1, Select + R1 or L1 + R1 + Start.
+  The game still sees whichever button of the combo goes down first.
 
   When the navbar opens the host sees everything let go, and a USB/IP device returns
   to the game only once its buttons are released, so the press that closed the navbar

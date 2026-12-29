@@ -149,11 +149,10 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     // (Compose LaunchedEffect keys on it). See ShellContent's peek timer.
     private val peekTick = mutableStateOf(0)
 
-    // The gamepad Start+Select combo — a couch opener for the navbar when there's
-    // no usable remote key (many TV remotes route Menu to the launcher), preserved
-    // from the original player; here it opens the navbar instead of the old grid.
-    private var startDown = false
-    private var selectDown = false
+    // Pad buttons held, a bit per padButtonIndex, for the menu combo: a couch opener
+    // for the navbar when there's no usable remote key (many TV remotes route Menu to
+    // the launcher).
+    private var heldButtons = 0
     // Swallow the long-press OK release that opens the navbar so it doesn't
     // immediately click the focused rail item / row.
     private var swallowCenterUntilUp = false
@@ -352,6 +351,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onPause() {
         usbMenu.detach()
+        heldButtons = 0 // releases go elsewhere while we're not in front
         super.onPause()
     }
 
@@ -444,19 +444,20 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         val up = event.action == KeyEvent.ACTION_UP
         if (down && !usbMenu.injecting) usbMenu.stopRepeat()
 
-        // Track the gamepad Start+Select combo — preserved couch opener.
-        when (kc) {
-            KeyEvent.KEYCODE_BUTTON_START -> if (down) startDown = true else if (up) startDown = false
-            KeyEvent.KEYCODE_BUTTON_SELECT -> if (down) selectDown = true else if (up) selectDown = false
+        // Track the gamepad menu combo (Settings → Menu buttons). First press only: a
+        // held button repeats, which would flap the navbar open and shut.
+        val button = padButtonIndex(kc)
+        if (button != null) {
+            heldButtons = if (down) heldButtons or (1 shl button) else heldButtons and (1 shl button).inv()
         }
-        val comboOpen = down &&
-            (kc == KeyEvent.KEYCODE_BUTTON_START || kc == KeyEvent.KEYCODE_BUTTON_SELECT) &&
-            startDown && selectDown
+        val combo = StreamHub.menuCombo.value
+        val comboOpen = down && event.repeatCount == 0 && button != null &&
+            combo.uses(button) && combo.isHeld(heldButtons)
         // The Start-hold cursor toggle: cancel the pending timer if Start is
-        // released early, or if Select joins Start (that's the navbar combo, not a
+        // released early, or if Select joins Start or the navbar combo completes (not a
         // cursor toggle). Whatever the navbar state, so it can't fire stale.
         if ((kc == KeyEvent.KEYCODE_BUTTON_START && up) ||
-            (kc == KeyEvent.KEYCODE_BUTTON_SELECT && down)
+            (kc == KeyEvent.KEYCODE_BUTTON_SELECT && down) || comboOpen
         ) {
             cancelCursorToggleHold()
         }
@@ -471,11 +472,11 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             // Controller-as-cursor input.
             //   • HOLD Start ~4.5s (Artemis-style, gated by the Settings option) to
             //     TOGGLE cursor mode on/off. Start is NOT consumed — a normal tap
-            //     still reaches the game pad, and the Start+Select navbar combo still
-            //     works (the timer is cancelled when Select joins). Only the long
+            //     still reaches the game pad, and a navbar combo with Start still
+            //     works (the timer is cancelled when it completes). Only the long
             //     hold flips the mode; a toast confirms it.
             if (kc == KeyEvent.KEYCODE_BUTTON_START && down && event.repeatCount == 0 &&
-                StreamHub.isHoldStartForCursor() && !selectDown
+                StreamHub.isHoldStartForCursor() && heldButtons and (1 shl PAD_SELECT) == 0
             ) {
                 cancelCursorToggleHold()
                 val r = Runnable {

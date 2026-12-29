@@ -36,6 +36,29 @@ data class PadSensorCaps(
     val accel: Boolean,
 )
 
+internal const val PAD_L1 = 4
+internal const val PAD_R1 = 5
+internal const val PAD_SELECT = 6
+internal const val PAD_START = 7
+internal const val PAD_L3 = 9
+internal const val PAD_R3 = 10
+
+/** Trireme's canonical index of a gamepad button keycode (core_proto::gamepad). */
+internal fun padButtonIndex(keyCode: Int): Int? = when (keyCode) {
+    KeyEvent.KEYCODE_BUTTON_A -> 0
+    KeyEvent.KEYCODE_BUTTON_B -> 1
+    KeyEvent.KEYCODE_BUTTON_X -> 2
+    KeyEvent.KEYCODE_BUTTON_Y -> 3
+    KeyEvent.KEYCODE_BUTTON_L1 -> PAD_L1
+    KeyEvent.KEYCODE_BUTTON_R1 -> PAD_R1
+    KeyEvent.KEYCODE_BUTTON_SELECT -> PAD_SELECT
+    KeyEvent.KEYCODE_BUTTON_START -> PAD_START
+    KeyEvent.KEYCODE_BUTTON_MODE -> 8
+    KeyEvent.KEYCODE_BUTTON_THUMBL -> PAD_L3
+    KeyEvent.KEYCODE_BUTTON_THUMBR -> PAD_R3
+    else -> null
+}
+
 /**
  * Detects, classifies, and forwards every connected game controller to the host.
  *
@@ -271,7 +294,7 @@ class ControllerManager(
         // applied from the per-controller profile in `PadManager::button`. Doing
         // it both places used to double-swap (cancel out); see also
         // `ControllersPane` which now relays toggle edits to the host directly.
-        val idx = buttonIndex(kc) ?: return false
+        val idx = padButtonIndex(kc) ?: return false
         if (event.repeatCount > 0) return true
         val key = stateKey(slot, idx)
         if (lastButton[key] == pressed) return true
@@ -470,25 +493,10 @@ class ControllerManager(
     private fun stateKey(slot: Int, idx: Int): Long = (slot.toLong() shl 8) or idx.toLong()
     private fun slotOfKey(key: Long): Int = (key shr 8).toInt()
 
-    private fun buttonIndex(keyCode: Int): Int? = when (keyCode) {
-        KeyEvent.KEYCODE_BUTTON_A -> 0
-        KeyEvent.KEYCODE_BUTTON_B -> 1
-        KeyEvent.KEYCODE_BUTTON_X -> 2
-        KeyEvent.KEYCODE_BUTTON_Y -> 3
-        KeyEvent.KEYCODE_BUTTON_L1 -> 4
-        KeyEvent.KEYCODE_BUTTON_R1 -> 5
-        KeyEvent.KEYCODE_BUTTON_SELECT -> 6
-        KeyEvent.KEYCODE_BUTTON_START -> 7
-        KeyEvent.KEYCODE_BUTTON_MODE -> 8
-        KeyEvent.KEYCODE_BUTTON_THUMBL -> 9
-        KeyEvent.KEYCODE_BUTTON_THUMBR -> 10
-        else -> null
-    }
-
     companion object {
         private const val TAG = "TriremePads"
         private const val MAX_PADS = 8
-        private const val BUTTON_MAX = 10 // highest index in [buttonIndex]
+        private const val BUTTON_MAX = 10 // highest [padButtonIndex]
         private const val CENTER_DEADZONE = 0.06f
         private const val AXIS_EPSILON = 0.004f
 

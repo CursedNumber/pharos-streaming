@@ -8,7 +8,7 @@ package io.github.cursednumber.trireme
  *
  *  Menu closed, streaming: controllers, keyboards and mice belong to the HOST,
  *    however they are connected. Trireme only watches for the menu gesture
- *    (Start + Select, or a keyboard's Menu key). The TV remote's Back, Menu and
+ *    (the chosen [MenuCombo], or a keyboard's Menu key). The TV remote's Back, Menu and
  *    held OK always belong to Trireme.
  *  Menu open, or nothing streaming: everything belongs to TRIREME. The host sees
  *    every device as let go, so nothing keeps moving in the game.
@@ -23,6 +23,23 @@ package io.github.cursednumber.trireme
  * [MenuTap] reads those from the USB reports on their way to the host.
  */
 
+/** The controller buttons that open and close the menu when held together
+ *  (Settings → Menu buttons). A game may use any of them itself, hence the choice. */
+internal enum class MenuCombo(val label: String, vararg buttons: Int) {
+    StartSelect("Start + Select", PAD_START, PAD_SELECT),
+    Sticks("L3 + R3 (press both sticks)", PAD_L3, PAD_R3),
+    SelectL1("Select + L1", PAD_SELECT, PAD_L1),
+    SelectR1("Select + R1", PAD_SELECT, PAD_R1),
+    ShouldersStart("L1 + R1 + Start", PAD_L1, PAD_R1, PAD_START);
+
+    private val mask = buttons.fold(0) { acc, b -> acc or (1 shl b) }
+
+    /** Whether all of the combo is among [held] (a bit per [padButtonIndex]). */
+    fun isHeld(held: Int) = held and mask == mask
+
+    fun uses(button: Int) = mask and (1 shl button) != 0
+}
+
 internal sealed interface MenuEvent {
     data class Key(val code: Int, val down: Boolean, val shift: Boolean = false) : MenuEvent
     /** Open the menu, or close it. */
@@ -34,13 +51,17 @@ internal class MenuRouter(private val emit: (MenuEvent) -> Unit) {
     /** A Trireme screen is in front, so the menu gesture means something. */
     @Volatile var present = false
 
+    @Volatile var combo = MenuCombo.StartSelect
+
+    private fun gesture(s: InputState) = s.menuKey || combo.isHeld(s.buttons)
+
     /** Input belongs to Trireme rather than the host. */
     @Volatile var capturing = false
 
     /** Emit what changed from [prev] to [now]. [sent] holds the device's keys the
      *  menu was told are down. Returns true if this was the menu gesture. */
     fun report(prev: InputState, now: InputState, sent: MutableSet<Int>): Boolean {
-        if (present && now.toggle && !prev.toggle) {
+        if (present && gesture(now) && !gesture(prev)) {
             sent.clear()
             emit(MenuEvent.Toggle)
             return true

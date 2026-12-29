@@ -32,6 +32,8 @@ class MenuInputTest {
     private fun taken(): List<MenuEvent> = events.toList().also { events.clear() }
     private fun tap(d: ReportDecoder = XInputDecoder()) = MenuTap(d, router, group)
 
+    private fun startSelect(s: InputState?) = MenuCombo.StartSelect.isHeld(s!!.buttons)
+
     // --- who gets the input ---
 
     @Test fun whileStreamingTheHostGetsEverythingUntouched() {
@@ -47,6 +49,34 @@ class MenuInputTest {
         assertEquals(listOf(MenuEvent.Toggle), taken())
         tap.onReport(xCombo)
         assertEquals("once per press", emptyList<MenuEvent>(), taken())
+    }
+
+    @Test fun aDifferentComboLeavesStartSelectToTheGame() {
+        router.combo = MenuCombo.Sticks
+        val tap = tap()
+        assertArrayEquals(xCombo, tap.onReport(xCombo))
+        assertArrayEquals("one stick alone", xIdle.with(2 to 0x40), tap.onReport(xIdle.with(2 to 0x40)))
+        assertEquals(emptyList<MenuEvent>(), taken())
+        assertArrayEquals(xIdle, tap.onReport(xIdle.with(2 to 0xC0)))
+        assertEquals(listOf(MenuEvent.Toggle), taken())
+    }
+
+    /** Every combo, on every kind of pad: L1, R1, Select, Start, L3, R3 in turn. */
+    @Test fun allPadsReportTheComboButtons() {
+        val sw = ByteArray(12).with(0 to 0x30, 7 to 0x08, 8 to 0x80)
+        val gip = ByteArray(18).with(0 to 0x20)
+        val sony = bytes(1, 0x80, 0x80, 0x80, 0x80, 0x08, 0, 0, 0, 0)
+        val pads = listOf(
+            XInputDecoder() to listOf(3 to 1, 3 to 2, 2 to 0x20, 2 to 0x10, 2 to 0x40, 2 to 0x80).map { xIdle.with(it) },
+            XboxOneDecoder() to listOf(5 to 0x10, 5 to 0x20, 4 to 8, 4 to 4, 5 to 0x40, 5 to 0x80).map { gip.with(it) },
+            FlydigiDecoder() to listOf(12 to 4, 12 to 8, 11 to 0x40, 12 to 2, 12 to 0x40, 12 to 0x80).map { flydigi(it) },
+            SwitchProDecoder() to listOf(5 to 0x40, 3 to 0x40, 4 to 1, 4 to 2, 4 to 8, 4 to 4).map { sw.with(it) },
+            HidDecoder.from(ds4, 0x054C)!! to listOf(6 to 1, 6 to 2, 6 to 0x10, 6 to 0x20, 6 to 0x40, 6 to 0x80).map { sony.with(it) },
+        )
+        val wanted = listOf(PAD_L1, PAD_R1, PAD_SELECT, PAD_START, PAD_L3, PAD_R3).map { 1 shl it }
+        for ((d, reports) in pads) {
+            assertEquals(d.javaClass.simpleName, wanted, reports.map { d.decode(it)!!.buttons })
+        }
     }
 
     @Test fun comboGoesToTheGameWhenTriremeIsNotInFront() {
@@ -154,7 +184,7 @@ class MenuInputTest {
     @Test fun flydigiButtonsAndNeutral() {
         val d = FlydigiDecoder()
         assertEquals(setOf(KeyEvent.KEYCODE_DPAD_DOWN), d.decode(flydigi(11 to 0x04))!!.keys)
-        assertEquals(true, d.decode(flydigi(11 to 0x40, 12 to 0x02))!!.toggle)
+        assertEquals(true, startSelect(d.decode(flydigi(11 to 0x40, 12 to 0x02))))
         val out = d.neutral(flydigi(11 to 0x14, 4 to 0x70, 15 to 0xFF))
         assertArrayEquals("checksum redone, gravity kept", flydigi(17 to 0), out)
         assertNull("replies aren't input", d.decode(ByteArray(32).with(0 to 0x5A, 1 to 0xA5, 2 to 1)))
@@ -171,7 +201,7 @@ class MenuInputTest {
     @Test fun xboxOneCombo() {
         val r = ByteArray(18).with(0 to 0x20, 3 to 14, 4 to 0x0C)
         val d = XboxOneDecoder()
-        assertEquals(true, d.decode(r)!!.toggle)
+        assertEquals(true, startSelect(d.decode(r)))
         assertEquals(InputState(), d.decode(d.neutral(r)))
     }
 
@@ -188,7 +218,7 @@ class MenuInputTest {
         val shiftA = d.decode(bytes(0x02, 0, 0x04, 0, 0, 0, 0, 0))!!
         assertEquals(setOf(KeyEvent.KEYCODE_A), shiftA.keys)
         assertEquals(true, shiftA.shift)
-        assertEquals(true, d.decode(bytes(0, 0, 0x65, 0, 0, 0, 0, 0))!!.toggle)
+        assertEquals(true, d.decode(bytes(0, 0, 0x65, 0, 0, 0, 0, 0))!!.menuKey)
         assertArrayEquals(ByteArray(8), d.neutral(bytes(0x02, 0, 0x04, 5, 0, 0, 0, 0)))
         assertEquals(InputState(), d.decode(ByteArray(8)))
     }
@@ -227,7 +257,7 @@ class MenuInputTest {
         // Cross + hat right.
         val s = d.decode(idle.with(5 to 0x22))!!
         assertEquals(setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_DPAD_RIGHT), s.keys)
-        assertEquals(true, d.decode(idle.with(6 to 0x30))!!.toggle)
+        assertEquals(true, startSelect(d.decode(idle.with(6 to 0x30))))
         assertArrayEquals(
             "sticks centred, triggers up, counter untouched",
             idle, d.neutral(idle.with(1 to 0, 3 to 0xFF, 5 to 0x22, 6 to 0x31, 8 to 0xFF, 9 to 0x40)),

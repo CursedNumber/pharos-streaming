@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.cursednumber.trireme.MenuCombo
 import io.github.cursednumber.trireme.R
 import io.github.cursednumber.trireme.stream.PaceMode
 import io.github.cursednumber.trireme.stream.StreamHub
@@ -112,6 +113,7 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
     val cursorOn by StreamHub.cursorMode.collectAsState()
     var holdStartCursor by remember { mutableStateOf(StreamHub.isHoldStartForCursor()) }
     // Physical-mouse sensitivity, cycled through presets (D-pad friendly).
+    val menuCombo by StreamHub.menuCombo.collectAsState()
     val mouseSens by StreamHub.mouseSensitivityFlow.collectAsState()
 
 
@@ -315,6 +317,18 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
                 val next = !touchAbs
                 touchAbs = next
                 StreamHub.setTouchAbsolute(next)
+            },
+        )
+
+        // --- Menu buttons: which pad combo opens this menu. Cycles, applies at once. --
+        SettingRow(
+            title = "Menu buttons",
+            summary = "Hold these together on a controller to open or close this menu. " +
+                "Pick another if your game uses them. Tap to cycle.",
+            trailing = menuCombo.label,
+            state = menuCombo.label,
+            onClick = {
+                StreamHub.setMenuCombo(MenuCombo.entries[(menuCombo.ordinal + 1) % MenuCombo.entries.size])
             },
         )
 

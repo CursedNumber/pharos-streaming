@@ -18,6 +18,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicInteger
+import io.github.cursednumber.trireme.MenuCombo
+import io.github.cursednumber.trireme.MenuInputDriver
 import io.github.cursednumber.trireme.ControllerManager
 import io.github.cursednumber.trireme.GyroTelemetry
 import io.github.cursednumber.trireme.OpusAudioPlayer
@@ -344,6 +346,7 @@ object StreamHub {
             phoneGyro = this.appContext.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
                 .getBoolean("phone_gyro", false)
             touchAbsolute = readTouchAbsolutePref(this.appContext)
+            applyMenuCombo(readMenuComboPref(this.appContext))
             holdStartForCursor = readHoldStartForCursorPref(this.appContext)
             mouseSensitivity = readMouseSensitivityPref(this.appContext)
             _mouseSensitivity.value = mouseSensitivity
@@ -804,6 +807,31 @@ object StreamHub {
     private fun readHoldStartForCursorPref(ctx: Context): Boolean =
         ctx.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
             .getBoolean("hold_start_cursor", false)
+
+    private val _menuCombo = MutableStateFlow(MenuCombo.StartSelect)
+    /** The controller buttons that open and close Trireme's menu. */
+    internal val menuCombo: StateFlow<MenuCombo> = _menuCombo.asStateFlow()
+
+    /** Persist + apply the menu combo, for Android's pads and shared USB ones alike. */
+    internal fun setMenuCombo(combo: MenuCombo) {
+        applyMenuCombo(combo)
+        appContext.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
+            .edit()
+            .putString("menu_combo", combo.name)
+            .apply()
+        Log.i(TAG, "menu combo = ${combo.label}")
+    }
+
+    private fun applyMenuCombo(combo: MenuCombo) {
+        _menuCombo.value = combo
+        MenuInputDriver.router.combo = combo
+    }
+
+    private fun readMenuComboPref(ctx: Context): MenuCombo {
+        val name = ctx.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
+            .getString("menu_combo", null)
+        return MenuCombo.entries.firstOrNull { it.name == name } ?: MenuCombo.StartSelect
+    }
 
     /** Current physical-mouse sensitivity multiplier (read at input time). */
     fun mouseSensitivity(): Float = mouseSensitivity
