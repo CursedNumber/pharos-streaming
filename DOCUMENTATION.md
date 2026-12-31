@@ -720,6 +720,10 @@ stay local so you can reach your own desktop. Per-class gates
   ultrawide game inside a 16:9 stream on a phone: only its black bars are cropped. It
   does nothing on a 16:9 TV or on a mirrored desktop, which has its own Fill.
 
+  Settings → "Resolution" at "Native" means the phone's or tablet's own screen: the
+  client asks for only as many lines as it can show (more with "Fill screen" on), even
+  if the host runs at 4K for a TV. On a TV, "Native" is the host's full size.
+
   Each device has one owner at a time, whether it's connected to the client's own
   Bluetooth/USB or shared over USB/IP:
 
