@@ -715,6 +715,11 @@ stay local so you can reach your own desktop. Per-class gates
   left click, two fingers = scroll). Touch is active only while the navbar is
   hidden, so it never fights the navbar gestures.
 
+  Settings → "Fill screen" (off by default) scales the video to the full width of a
+  screen wider than the stream, so the top and bottom run off the edges. Meant for an
+  ultrawide game inside a 16:9 stream on a phone: only its black bars are cropped. It
+  does nothing on a 16:9 TV or on a mirrored desktop, which has its own Fill.
+
   Each device has one owner at a time, whether it's connected to the client's own
   Bluetooth/USB or shared over USB/IP:
 

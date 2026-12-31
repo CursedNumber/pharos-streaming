@@ -210,6 +210,20 @@ fun SettingsPane(onOpenControllers: () -> Unit = {}) {
             },
         )
 
+        // --- Fill screen: zoom to the screen's width. Applies immediately. ---
+        val fillOn by StreamHub.fillScreen.collectAsState()
+        val fillLabel = stringResource(
+            if (fillOn) R.string.settings_gyro_state_on else R.string.settings_gyro_state_off,
+        )
+        SettingRow(
+            title = "Fill screen",
+            summary = "Zoom to the full width of a screen wider than the video. Best with " +
+                "ultrawide games; on 16:9 games it cuts off the top and bottom.",
+            trailing = fillLabel,
+            state = fillLabel,
+            onClick = { StreamHub.setFillScreen(!fillOn) },
+        )
+
         SectionHeader("Video & quality")
         // --- Resolution range (Phase 2): Min..Max on ONE dual-thumb slider ----
         // D-pad (◀▶ move the active thumb, OK switches Min⇄Max), touch, and mouse

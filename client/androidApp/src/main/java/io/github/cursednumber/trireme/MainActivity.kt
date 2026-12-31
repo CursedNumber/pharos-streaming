@@ -32,8 +32,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
@@ -47,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -183,6 +184,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     // Desktop view menu: fill the screen, and whether a finger drags the picture.
     private val viewFill = mutableStateOf(false)
     private val viewDrag = mutableStateOf(false)
+    // Whether the video is laid out at full width, cropping top and bottom ("Fill
+    // screen"). Set by ShellContent so contentRect maps touches onto the same rect.
+    private var videoFillsWidth = false
     // --- Controller-as-cursor state ---
     // Cursor mode is a persistent TOGGLE (StreamHub.cursorMode): while on, the right
     // stick drives the host cursor via a ~60Hz ticker (a held stick fires only one
@@ -781,8 +785,9 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
     //              two fingers = scroll.
     // ============================================================
 
-    /** The letterboxed video content rect in window pixels `[x, y, w, h]`, matching
-     *  ShellContent's aspect-fit ("contain") exactly, or null if not laid out yet. */
+    /** The video content rect in window pixels `[x, y, w, h]`, matching ShellContent's
+     *  layout exactly, or null if not laid out yet. Letterboxed, except under "Fill
+     *  screen", where y is negative because the top and bottom are off screen. */
     private fun contentRect(): FloatArray? {
         val v = window?.decorView ?: return null
         val winW = v.width.toFloat()
@@ -792,8 +797,8 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (aspect <= 0f) return null
         val cw: Float
         val ch: Float
-        if (winW / winH < aspect) {
-            cw = winW; ch = winW / aspect // fit width, bars top/bottom
+        if (videoFillsWidth || winW / winH < aspect) {
+            cw = winW; ch = winW / aspect // fit width, bars top/bottom (or cropped)
         } else {
             ch = winH; cw = winH * aspect // fit height, bars left/right
         }
@@ -1189,7 +1194,17 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             // (2712x1220) stream on a 20:9 phone fills exactly. Fit width when the screen
             // is taller than the video, else fit height — i.e. "contain" for any aspect.
             val videoAspect by StreamHub.videoAspect.collectAsState()
-            val fitWidth = (maxWidth / maxHeight) < videoAspect
+            // "Fill screen" fits the width on a wider screen too, cropping top and bottom.
+            // Not on a mirrored desktop: that has its own Fill, done by the host.
+            val fillScreen by StreamHub.fillScreen.collectAsState()
+            val fitWidth = (maxWidth / maxHeight) < videoAspect || (fillScreen && !desktop)
+            SideEffect { videoFillsWidth = fillScreen && !desktop }
+            // requiredSize, because aspectRatio would shrink the video to stay on screen.
+            val videoSize = if (fitWidth) {
+                Modifier.requiredSize(maxWidth, maxWidth / videoAspect)
+            } else {
+                Modifier.fillMaxHeight().aspectRatio(videoAspect)
+            }
             // Touch → host pointer: only while the navbar is Hidden (so it never
             // fights the navbar/scrim/edge-grip gestures) and on a touch device.
             // pointerInteropFilter hands us raw MotionEvents inside Compose — the
@@ -1206,8 +1221,7 @@ class MainActivity : ComponentActivity(), SurfaceHolder.Callback {
             ) {
                 AndroidView(
                     factory = { ctx -> SurfaceView(ctx).also { bindSurface(it) } },
-                    modifier = (if (fitWidth) Modifier.fillMaxWidth() else Modifier.fillMaxHeight())
-                        .aspectRatio(videoAspect),
+                    modifier = videoSize,
                 )
             }
 

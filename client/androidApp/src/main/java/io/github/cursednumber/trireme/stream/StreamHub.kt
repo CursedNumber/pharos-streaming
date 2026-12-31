@@ -164,6 +164,12 @@ object StreamHub {
     private val _videoAspect = MutableStateFlow(16f / 9f)
     val videoAspect: StateFlow<Float> = _videoAspect.asStateFlow()
 
+    // "Fill screen": on a screen wider than the video, scale it to the full width and
+    // let the top and bottom run off the edges. Removes both sets of bars from an
+    // ultrawide game inside a 16:9 stream on a phone. Seeded from prefs in [init].
+    private val _fillScreen = MutableStateFlow(false)
+    val fillScreen: StateFlow<Boolean> = _fillScreen.asStateFlow()
+
     // Host link-health: true while the host reports it's shedding video frames
     // (the DG_LINK_HEALTH heartbeat, ~2×/s). Drives the subtle yellow "degraded"
     // indicator. [applyLinkHealth] adds hysteresis — it holds true for ~1.5s after
@@ -359,6 +365,7 @@ object StreamHub {
             fpsMin = sp.getInt("fps_min", 0)
             fpsMax = sp.getInt("fps_max", 0)
             _debugHud.value = sp.getBoolean("debug_hud", true)
+            _fillScreen.value = sp.getBoolean("fill_screen", false)
             // Seed the app-recency map (appId → epoch millis) from its prefs file.
             val rp = this.appContext.getSharedPreferences("trireme.app_recency", Context.MODE_PRIVATE)
             _appRecency.value = rp.all.entries
@@ -1643,6 +1650,16 @@ object StreamHub {
     private fun readControllerHandlingPref(ctx: Context): Boolean =
         ctx.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
             .getBoolean("controller_handling", false)
+
+    /** Persist + apply "Fill screen". Takes effect immediately (view-side only). */
+    fun setFillScreen(on: Boolean) {
+        _fillScreen.value = on
+        appContext.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("fill_screen", on)
+            .apply()
+        Log.i(TAG, "fill screen ${if (on) "on" else "off"}")
+    }
 
     /** Current debug-HUD visibility (for Settings to render the toggle's state). */
     fun isDebugHud(): Boolean = _debugHud.value
