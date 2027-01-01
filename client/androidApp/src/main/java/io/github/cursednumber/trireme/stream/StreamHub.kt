@@ -164,6 +164,12 @@ object StreamHub {
     private val _videoAspect = MutableStateFlow(16f / 9f)
     val videoAspect: StateFlow<Float> = _videoAspect.asStateFlow()
 
+    // "Fill screen": on a screen wider than the video, scale it to the full width and
+    // let the top and bottom run off the edges. Removes both sets of bars from an
+    // ultrawide game inside a 16:9 stream on a phone. Seeded from prefs in [init].
+    private val _fillScreen = MutableStateFlow(false)
+    val fillScreen: StateFlow<Boolean> = _fillScreen.asStateFlow()
+
     // Host link-health: true while the host reports it's shedding video frames
     // (the DG_LINK_HEALTH heartbeat, ~2×/s). Drives the subtle yellow "degraded"
     // indicator. [applyLinkHealth] adds hysteresis — it holds true for ~1.5s after
@@ -206,7 +212,7 @@ object StreamHub {
     // flipped live via [setControllerHandling], which rebuilds the manager.
     @Volatile private var controllerHandling: Boolean = false
     // Resolution range chosen in Settings (Phase 2). Coded heights in px;
-    // `0` = Auto target / no floor. Sent to the host LIVE via the GamepadInput
+    // `0` = this device's own screen (see [effectiveTargetH]) / no floor. Sent to the host LIVE via the GamepadInput
     // handle (DG_CLIENT_RESPREF); the host adapts the ladder within [floor, target]
     // and re-asserts on each (re)connect. Seeded from prefs in [init].
     @Volatile private var resTargetH: Int = 0
@@ -359,6 +365,7 @@ object StreamHub {
             fpsMin = sp.getInt("fps_min", 0)
             fpsMax = sp.getInt("fps_max", 0)
             _debugHud.value = sp.getBoolean("debug_hud", true)
+            _fillScreen.value = sp.getBoolean("fill_screen", false)
             // Seed the app-recency map (appId → epoch millis) from its prefs file.
             val rp = this.appContext.getSharedPreferences("trireme.app_recency", Context.MODE_PRIVATE)
             _appRecency.value = rp.all.entries
@@ -1083,9 +1090,11 @@ object StreamHub {
         s.gamepad = gp
         // Re-assert the client's resolution range on this fresh connection (Phase
         // 2): the host starts at Auto each session, so push the saved [floor,
-        // target] now. No-op at the default (0, 0).
-        if (resTargetH != 0 || resFloorH != 0) {
-            runCatching { gp.setResolutionPref(resTargetH.toUInt(), resFloorH.toUInt()) }
+        // target] now. No-op when both are 0.
+        val target = effectiveTargetH()
+        if (target != 0 || resFloorH != 0) {
+            runCatching { gp.setResolutionPref(target.toUInt(), resFloorH.toUInt()) }
+            Log.i(TAG, "resolution on connect: target=${target}p floor=${resFloorH}p")
         }
         // Re-assert the bitrate range too (Phase 3). No-op at the default (0, 0).
         if (bitrateMinKbps != 0 || bitrateMaxKbps != 0) {
@@ -1644,6 +1653,17 @@ object StreamHub {
         ctx.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
             .getBoolean("controller_handling", false)
 
+    /** Persist + apply "Fill screen". Takes effect immediately (view-side only). */
+    fun setFillScreen(on: Boolean) {
+        _fillScreen.value = on
+        appContext.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("fill_screen", on)
+            .apply()
+        pushResolutionPref() // zooming needs more lines, so Native changes with it
+        Log.i(TAG, "fill screen ${if (on) "on" else "off"}")
+    }
+
     /** Current debug-HUD visibility (for Settings to render the toggle's state). */
     fun isDebugHud(): Boolean = _debugHud.value
 
@@ -1677,8 +1697,28 @@ object StreamHub {
             .putInt("res_target_h", targetH)
             .putInt("res_floor_h", floorH)
             .apply()
-        runCatching { activeGamepad()?.setResolutionPref(targetH.toUInt(), floorH.toUInt()) }
-        Log.i(TAG, "resolution pref → target=${targetH}p floor=${floorH}p (live)")
+        pushResolutionPref()
+    }
+
+    private fun pushResolutionPref() {
+        val target = effectiveTargetH()
+        runCatching { activeGamepad()?.setResolutionPref(target.toUInt(), resFloorH.toUInt()) }
+        Log.i(TAG, "resolution pref → target=${target}p floor=${resFloorH}p (live)")
+    }
+
+    /**
+     * The target to send: the user's choice, or for "Native" what this screen can show.
+     * The host grows its stream for a bigger client but never shrinks it for a smaller
+     * one, so without this a phone gets the TV's 4K. Never on a TV: its display mode may
+     * say 1080p while video is shown in 4K. Nor in portrait, which the host matches exactly.
+     */
+    private fun effectiveTargetH(): Int {
+        if (resTargetH != 0) return resTargetH
+        val pm = appContext.packageManager
+        if (pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return 0
+        val portrait = appContext.getSharedPreferences("trireme.settings", Context.MODE_PRIVATE)
+            .getString("orientation", "auto") == "portrait"
+        return if (portrait) 0 else screenTargetH(caps.width, caps.height, _fillScreen.value)
     }
 
     /** Current bitrate range (minKbps, maxKbps); `min=0` = host floor, `max=0` =
